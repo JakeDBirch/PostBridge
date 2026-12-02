@@ -24,12 +24,9 @@ SHIFT_MASK = 0x0001
 if IS_MAC:
     MOD_MASK = 0x0008        # Command (Tk's Mod1 on Aqua)
     ALT_MASK = 0x0010        # Option  (Mod2)
-elif sys.platform == "win32":
+else:
     MOD_MASK = 0x0004        # Control
     ALT_MASK = 0x20000       # Tk's Alt bit on Windows
-else:
-    MOD_MASK = 0x0004
-    ALT_MASK = 0x0008        # Alt is Mod1 under X11
 
 
 def seq(sequence):

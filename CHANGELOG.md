@@ -4,12 +4,18 @@
 
 ## December 2, 2026
 
+### Assembly: find in the script (Ctrl+F)
+- **Ctrl+F** (⌘F on a Mac), or **Find in script** in the Edit panel, opens a search field over the script. Every place the words are found is tinted as you type, with a count (3 of 12). Capitals don't matter, and a straight quote finds a curly one.
+- **Enter** puts the insertion point on the match shown, and again goes on to the next; **Shift+Enter** goes back. The ◂ ▸ buttons and the Up / Down arrows do the same. It goes round at the ends.
+- **Esc** or ✕ closes the field and clears the tint.
+- **Find in recording is now Ctrl+Shift+F** (⇧⌘F). It was Ctrl+F.
+
 ### macOS: an installer (.dmg)
 - **The macOS build now also produces `PostBridge-mac-arm64.dmg`.** Open it and drag PostBridge onto the Applications shortcut beside it. It is signed, notarized and stapled like the app when the signing secrets are set. The zipped `.app` is still built.
 
 ### macOS: the Mac's own shortcuts
 On a Mac every shortcut now uses the Mac's modifier keys, the way Pro Tools maps them between the two systems. Windows is unchanged.
-- **Ctrl is Command (⌘).** Save is ⌘S, Save As ⇧⌘S, Open ⌘O, Quit ⌘Q, Undo ⌘Z, Redo ⇧⌘Z (⌘Y still works), Step 4 / Assembly ⌘=, Find in recording ⌘F, Accept & next ⌘↩, pre-roll ⌘K, split ⌘E, margin note ⌘M.
+- **Ctrl is Command (⌘).** Save is ⌘S, Save As ⇧⌘S, Open ⌘O, Quit ⌘Q, Undo ⌘Z, Redo ⇧⌘Z (⌘Y still works), Step 4 / Assembly ⌘=, Find in script ⌘F, Find in recording ⇧⌘F, Accept & next ⌘↩, pre-roll ⌘K, split ⌘E, margin note ⌘M.
 - **Alt is Option (⌥).** Zoom out full is ⌥A, Script follows words ⌥F, Script only ⌥S, and Option-drag trims one edge into the silence.
 - **With the mouse:** Command+click deletes a flag, holding Command places an edge or flag freely (no snap), and Command+wheel zooms.
 - **Right-click menus open on a two-finger click or Control-click.**

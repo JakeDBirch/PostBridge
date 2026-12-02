@@ -1,5 +1,5 @@
 """The Assembly window's source view: the waveform editor built into it,
-Ctrl+F between it and the track, the playhead kept on the same audio, edits
+Ctrl+Shift+F between it and the track, the playhead kept on the same audio, edits
 saved live through Step 4, and the one set of keys for both views.
 
 Built on test_assembly_edit's stand-in app.  Needs tkinter and a display;
@@ -26,10 +26,10 @@ def _segs(app, order):
     return [tuple(round(v, 4) for v in s) for s in _res(app, order)["segments"]]
 
 
-def test_ctrl_f_shows_the_recording_behind_the_insertion_point(view):
+def test_ctrl_shift_f_shows_the_recording_behind_the_insertion_point(view):
     app, win = view
     win.set_insert(1.0)                      # pull 1: source 10-14 at 0-4
-    _key(app, win.cv, "f", CTRL)
+    _key(app, win.cv, "F", SHIFT | CTRL)
     assert win.view == "source" and win._src_order == 1
     assert win.src._audio_path == WAV
     assert win.src._playhead_s == pytest.approx(11.0, abs=1e-3)
@@ -49,7 +49,7 @@ def test_ctrl_f_shows_the_recording_behind_the_insertion_point(view):
 def test_enter_comes_back_too_and_the_selected_pull_wins(view):
     app, win = view
     win.select(2)
-    _key(app, win.cv, "f", CTRL)
+    _key(app, win.cv, "F", SHIFT | CTRL)
     assert win.view == "source" and win._src_order == 2
     assert win.src._playhead_s == pytest.approx(20.0)   # its first moment
     _key(app, win.src._cv, "Return")
@@ -198,7 +198,7 @@ def test_the_panels_name_the_keys(view):
         return out
     shown = labels(win._side)
     for want in ("Show surrounding audio", "Enter", "Find in recording",
-                 "Ctrl+F", "Cut ½ s out", "C",
+                 "Ctrl+Shift+F", "Find in script", "Ctrl+F", "Cut ½ s out", "C",
                  "Script follows words", "Shift+F", "Accept & next",
                  "Ctrl+Enter", "Skip edits", "Shift+S"):
         assert want in shown
