@@ -8,6 +8,7 @@ audio recording.
 
 import logging
 import os
+import keys
 from utils import app_state_dir as _app_state_dir
 import tempfile
 import tkinter as tk
@@ -175,8 +176,8 @@ class SyncPreviewDialog:
         self._cv.bind("<Configure>", self._on_canvas_resize)
         # Right-click drops the playhead at the click position; SHIFT
         # +right-click clears it (returns to view-centre play).
-        self._cv.bind("<Button-3>",       self._on_set_playhead)
-        self._cv.bind("<Shift-Button-3>", lambda e: self._clear_playhead())
+        keys.bind_menu(self._cv, self._on_set_playhead)
+        keys.bind_menu(self._cv, lambda e: self._clear_playhead(), "Shift-")
 
         # Zoom + offset row
         ctrl = tk.Frame(win, bg=BG)
@@ -597,7 +598,7 @@ class SyncPreviewDialog:
 
     def _on_scroll(self, event):
         """MouseWheel — pan normally; hold Ctrl to zoom centred on cursor."""
-        if event.state & 0x4:          # Ctrl held → zoom
+        if event.state & keys.MOD_MASK:    # Ctrl (Mac: Command) held → zoom
             self._zoom_by(1.0 / 1.5 if event.delta > 0 else 1.5,
                           mouse_x=event.x)
         else:

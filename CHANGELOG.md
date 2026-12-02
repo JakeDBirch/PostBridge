@@ -2,6 +2,18 @@
 
 ---
 
+## December 2, 2026
+
+### macOS: the Mac's own shortcuts
+On a Mac every shortcut now uses the Mac's modifier keys, the way Pro Tools maps them between the two systems. Windows is unchanged.
+- **Ctrl is Command (⌘).** Save is ⌘S, Save As ⇧⌘S, Open ⌘O, Quit ⌘Q, Undo ⌘Z, Redo ⇧⌘Z (⌘Y still works), Step 4 / Assembly ⌘=, Find in recording ⌘F, Accept & next ⌘↩, pre-roll ⌘K, split ⌘E, margin note ⌘M.
+- **Alt is Option (⌥).** Zoom out full is ⌥A, Script follows words ⌥F, Script only ⌥S, and Option-drag trims one edge into the silence.
+- **With the mouse:** Command+click deletes a flag, holding Command places an edge or flag freely (no snap), and Command+wheel zooms.
+- **Right-click menus open on a two-finger click or Control-click.**
+- **Quit from the PostBridge menu or the Dock** asks about unsaved work, as ⌘Q and the window's close button do.
+- The Assembly's key panel, the hints and the menus show the Mac keys (⌘S, ⇧⌘Z, ⌥A).
+- AAF → XML: **Ctrl+Shift+Z** redoes a sync change, as Ctrl+Y does (Windows too).
+
 ## November 25, 2026
 
 ### Assembly: the time between music markers

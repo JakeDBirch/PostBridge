@@ -8,6 +8,7 @@ inheritance.  App is declared ``class App(AafWorkflowMixin, ...)``.
 Pure code-move from main.py: every method body is identical to its original.
 """
 import os
+import keys
 from utils import app_state_dir as _app_state_dir
 import re
 import json
@@ -595,8 +596,10 @@ class AafWorkflowMixin:
         self._btn(_hdr, "REIMPORT AAF\u2026",
                   self._aaf_reimport, small=True).pack(side="right", padx=(0, 12))
         # Keyboard bindings (idempotent — safe to re-bind each visit)
-        self.bind_all("<Control-z>", lambda e: self._aaf_sync_undo())
-        self.bind_all("<Control-y>", lambda e: self._aaf_sync_redo())
+        self.bind_all(keys.seq("<Control-z>"), lambda e: self._aaf_sync_undo())
+        self.bind_all(keys.seq("<Control-y>"), lambda e: self._aaf_sync_redo())
+        self.bind_all(keys.seq("<Control-Shift-Z>"),
+                      lambda e: self._aaf_sync_redo())
 
         total_clips  = sum(len(t["clips"]) for t in self._aaf_data["tracks"])
         tk.Label(self.body,
@@ -2996,7 +2999,7 @@ class AafWorkflowMixin:
         _lb_w      = max(aw - 20, 200)
         _sel_mode  = tk.SINGLE if n_slots == 1 else tk.MULTIPLE
         _hint      = ("Click to select  \u2022  Enter to apply" if n_slots == 1
-                      else "Click to select  \u2022  Shift/Ctrl for multi  \u2022  Enter to apply")
+                      else keys.kbd("Click to select  \u2022  Shift/Ctrl for multi  \u2022  Enter to apply"))
 
         sb = tk.Scrollbar(list_frame, orient="vertical")
         lb = tk.Listbox(

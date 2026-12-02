@@ -112,6 +112,7 @@ from tkinter import messagebox
 import numpy as np
 
 import engines
+import keys
 import match_review
 import monolog
 import playback
@@ -136,7 +137,8 @@ LOAD_WORKERS = 3
 MIN_SEG_S   = 0.04    # shortest segment a trim or cut may leave
 DRAG_PX     = 4       # movement before a press on a pull becomes a drag
 CUT_OUT_S   = 0.5     # C takes this much out from the insertion point
-ALT_MASK    = 0x20000  # Tk's Alt bit on Windows
+ALT_MASK    = keys.ALT_MASK  # Alt (Mac: Option)
+MOD_MASK    = keys.MOD_MASK  # Ctrl (Mac: Command)
 CUT_SHOW_S  = 1.0     # tape taken out at a joint before it gets a badge
 WORD_HOLD_S = 0.3     # a script word stays lit this far into the pause after it
 SCRIPT_HOLD_S = 4.0   # the script stops following this long after you scroll it
@@ -252,6 +254,7 @@ class _KeyButton(object):
     def __init__(self, parent, text, key, command, toggle=False):
         self.toggle = toggle
         self.on = False
+        key = keys.kbd(key)
         self.frame = tk.Frame(parent, bg=BORDER, padx=1, pady=1, cursor="hand2")
         self.lbl = tk.Label(self.frame, text=text, font=(FB[0], 10), bg=SURF3,
                             fg=TEXT, padx=7, pady=2)
@@ -1148,9 +1151,10 @@ class AssemblyWindow(object):
         self.text.bind("<ButtonRelease-1>", self._on_text_release)
         self.text.bind("<Double-Button-1>", self._on_text_double)
         self.text.bind("<Triple-Button-1>", self._on_text_triple)
-        self.text.bind("<Button-3>", self._on_text_menu)
+        keys.bind_menu(self.text, self._on_text_menu)
         # Tk's own auto-scan would run the native selection over ours.
-        for seq in ("<B1-Leave>", "<B1-Enter>", "<Control-Button-1>"):
+        for seq in ("<B1-Leave>", "<B1-Enter>",
+                    keys.seq("<Control-Button-1>")):
             self.text.bind(seq, lambda e: "break")
         self._top.add(script, minsize=200, stretch="always")
 
@@ -1214,7 +1218,7 @@ class AssemblyWindow(object):
         self.cv.bind("<ButtonRelease-1>", self._on_track_release)
         self.cv.bind("<Motion>", self._on_motion)
         self.cv.bind("<Double-Button-1>", self._on_track_double)
-        self.cv.bind("<Button-3>", self._on_track_menu)
+        keys.bind_menu(self.cv, self._on_track_menu)
         self.cv.bind("<MouseWheel>", self._on_wheel)
         self.ov.bind("<Button-1>", self._on_overview)
         self.ov.bind("<B1-Motion>", self._on_overview)
@@ -1224,15 +1228,15 @@ class AssemblyWindow(object):
         self.win.bind("<Key>", self._on_key)
         # Pro Tools' Zoom to Session.
         for seq in ("<Alt-a>", "<Alt-A>"):
-            self.win.bind(seq, lambda e: (self.fit(), "break")[1])
+            self.win.bind(keys.seq(seq), lambda e: (self.fit(), "break")[1])
         # The script keeping up with the words: Alt+F, beside Shift+F for
         # the track keeping up with the playhead.
         for seq in ("<Alt-f>", "<Alt-F>"):
-            self.win.bind(seq, lambda e: (self.toggle_script_follow(),
+            self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_follow(),
                                           "break")[1])
         # The script as written, or set against what was said.
         for seq in ("<Alt-s>", "<Alt-S>"):
-            self.win.bind(seq, lambda e: (self.toggle_script_only(),
+            self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_only(),
                                           "break")[1])
 
     # What the script's colours and styles mean: (sample, its look, meaning).
@@ -1522,7 +1526,7 @@ class AssemblyWindow(object):
 
         p = self._panel("MOUSE  ·  SPEAKERS")
         p.add(tk.Label(p, font=(FB[0], 10), bg=SURF, fg=TEXT, justify="left",
-                       anchor="w", text=(
+                       anchor="w", text=keys.kbd(
             "Top half of a region: select (click = insertion point, drag = "
             "highlight).  Bottom half: grab (click = region, drag = move, "
             "double-click = show the surrounding audio).  Edge: trim, into "
@@ -2827,7 +2831,7 @@ class AssemblyWindow(object):
         m.add_command(label="SFX (X)", command=lambda: self.drop_marker("sfx"))
         m.add_command(label="Note (N)", command=lambda: self.drop_marker("note"))
         m.add_separator()
-        m.add_command(label="Copy (Ctrl+C)", command=self.copy_words, state=on(has))
+        m.add_command(label=keys.kbd("Copy (Ctrl+C)"), command=self.copy_words, state=on(has))
         m.add_command(label="Source view (Enter)", command=self.open_selected)
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -4104,7 +4108,7 @@ class AssemblyWindow(object):
             self.status.config(fg=SUB, text="   ·   ".join((
                 m["label"], kind, _fmt_tc(m["t"]),
                 "on " + (c.label if c else "?"),
-                "drag to move, double-click to name, Ctrl+click or Delete to remove")))
+                keys.kbd("drag to move, double-click to name, Ctrl+click or Delete to remove"))))
             return
         c = self._clip(self.sel_order) or self._clip(self._order_at(self.playhead))
         if c is None:
@@ -4325,7 +4329,7 @@ class AssemblyWindow(object):
         if kind == "marker":
             self._range = None
             self.select_marker((c["order"], c["index"]))
-            if e.state & 0x0004:             # Ctrl+click deletes it
+            if e.state & MOD_MASK:           # Ctrl+click deletes it
                 self.delete_marker()
                 return
             self._drag = {"mode": "marker", "x0": e.x, "t0": c["t"],
@@ -4484,7 +4488,7 @@ class AssemblyWindow(object):
                 self._vzoom(d, e, d["t"], self._x(d["t"]))
                 return
             o, a, _b = self._range
-            free = bool(e.state & 0x0004)
+            free = bool(e.state & MOD_MASK)
             b = min(max(self._t(e.x), 0.0), self.total_s)
             if abs(self._x(b) - self._x(a)) >= DRAG_PX and not d["placed"]:
                 d["placed"] = True           # a drag, not a click: snap its start
@@ -4493,7 +4497,7 @@ class AssemblyWindow(object):
             self.redraw()
             self._status_range()
             return
-        d["free"] = bool(e.state & 0x0004)
+        d["free"] = bool(e.state & MOD_MASK)
         dx = e.x - d["x0"]
         if not d["moved"]:
             if abs(dx) < DRAG_PX:
@@ -4957,7 +4961,7 @@ class AssemblyWindow(object):
                                    cr.label if cr else "",
                                    secs_tc(d["value"][orr][kr][0]),
                                    d.get("dt", 0.0),
-                                   "   ·   snapped  (Ctrl places it freely)"
+                                   keys.kbd("   ·   snapped  (Ctrl places it freely)")
                                    if d.get("snapped") else ""))
             return
         if d["mode"] == "gap":
@@ -4973,7 +4977,7 @@ class AssemblyWindow(object):
             secs_tc(seg[i]), seg[i] - seg0[i],
             "   ·   silence {:.3f}s, nothing after it moves".format(
                 self._held_silence(d)) if d.get("hold") is not None else "",
-            "   ·   snapped  (Ctrl places it freely)" if d.get("snapped") else ""))
+            keys.kbd("   ·   snapped  (Ctrl places it freely)") if d.get("snapped") else ""))
 
     def _status_range(self):
         o, a, b = self._range
@@ -5884,10 +5888,11 @@ class AssemblyWindow(object):
             self._src_frame.pack(fill="both", expand=True, before=self._foot)
             self.src._cv.focus_set()
             c = self._clip(self._src_order)
-            self.status.config(fg=SUB, text="RECORDING   {}   ·   the whole "
-                               "recording, the pull's edit points on it   ·   "
-                               "Ctrl+F or Enter back to the track".format(
-                                   c.label if c else ""))
+            self.status.config(fg=SUB, text=keys.kbd(
+                "RECORDING   {}   ·   the whole "
+                "recording, the pull's edit points on it   ·   "
+                "Ctrl+F or Enter back to the track").format(
+                    c.label if c else ""))
         else:
             self._src_frame.pack_forget()
             self._track_frame.pack(fill="both", expand=True, before=self._foot)
@@ -5994,7 +5999,7 @@ class AssemblyWindow(object):
 
     def _on_wheel(self, e):
         notches = e.delta / 120.0
-        if e.state & 0x0004:                       # Ctrl: zoom at the mouse
+        if e.state & MOD_MASK:                     # Ctrl: zoom at the mouse
             t = self._t(e.x)
             self.pps = min(max(self.pps * (1.25 ** notches), self._min_pps()), MAX_PPS)
             self.view0 = t - e.x / self.pps
@@ -6299,7 +6304,7 @@ class AssemblyWindow(object):
 
     # ── Keys ─────────────────────────────────────────────────────────────
     def _on_key(self, e):
-        if e.state & 0x0004 and e.keysym in ("q", "Q"):
+        if e.state & MOD_MASK and e.keysym in ("q", "Q"):
             # Quit the app, even from a text field.  This handler ends
             # every key here, so the app-wide Ctrl+Q never sees it.
             return self.app._quit_key()
@@ -6310,8 +6315,16 @@ class AssemblyWindow(object):
             # is then only its name).  Never a shortcut.
             return "break"
         k = e.keysym
-        ctrl = bool(e.state & 0x0004)
+        ctrl = bool(e.state & MOD_MASK)       # Command on a Mac
         shift = bool(e.state & 0x0001)
+        if keys.IS_MAC and e.state & ALT_MASK:
+            # Option changes the character a key types (Option+A is å), so
+            # the <Option-a> bindings may not see these.
+            fn = {"a": self.fit, "f": self.toggle_script_follow,
+                  "s": self.toggle_script_only}.get(keys.option_letter(e))
+            if fn is not None:
+                fn()
+                return "break"
         if len(k) == 1 and k.isalpha():
             # Caps Lock doesn't count: a letter is a capital only with Shift.
             k = k.upper() if shift else k.lower()

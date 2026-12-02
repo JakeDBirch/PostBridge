@@ -35,6 +35,8 @@ The GPU build is a drop-in replacement — same data files, same session JSONs, 
 
 > **macOS first launch:** Right-click the app → **Open** → click **Open** in the dialog. This bypasses Gatekeeper for unsigned apps and only needs to be done once.
 
+> **Shortcuts on macOS:** this guide writes shortcuts the Windows way. On a Mac, **Ctrl** is **Command (⌘)** and **Alt** is **Option (⌥)** — Ctrl+S is ⌘S, Alt+A is ⌥A — and a right-click is a two-finger click or Control-click. The app itself shows the Mac keys.
+
 ---
 
 ## What it does

@@ -11,6 +11,7 @@ with the sole exception that the three staticmethod self-calls that used
 in scope inside this module (importing it would be a circular import).
 """
 import os
+import keys
 from utils import app_state_dir as _app_state_dir
 import re
 import sys
@@ -1123,7 +1124,7 @@ class PqWorkflowMixin:
                   self._pq_render_project_view).pack(side="left")
         # Hint text — small enough to share the row, drops first if cramped.
         tk.Label(nav,
-                 text="  Right-click for actions  ·  Space plays  ·  Ctrl+M note",
+                 text=keys.kbd("  Right-click for actions  ·  Space plays  ·  Ctrl+M note"),
                  font=FB, bg=BG, fg=SUB).pack(side="left", padx=(12, 0))
 
         # ── Section title (clickable to collapse the info card) ──────────
@@ -1420,8 +1421,8 @@ class PqWorkflowMixin:
                     pass
             return "break"
         # Bind at top-level so it works from anywhere in the session view.
-        self.bind("<Control-f>", _focus_search)
-        self.bind("<Control-F>", _focus_search)
+        self.bind(keys.seq("<Control-f>"), _focus_search)
+        self.bind(keys.seq("<Control-F>"), _focus_search)
 
         # Text widget — explicit padx/pady gives a uniform inset all the
         # way down (the previous bd=8 + scrollbar packing produced the
@@ -1517,8 +1518,8 @@ class PqWorkflowMixin:
                 import traceback
                 traceback.print_exc()
             return "break"
-        tx_text.bind("<Control-D>", _diag)
-        tx_text.bind("<Control-d>", _diag)
+        tx_text.bind(keys.seq("<Control-D>"), _diag)
+        tx_text.bind(keys.seq("<Control-d>"), _diag)
         tx_sb = _SlimScrollbar(tx_frame, command=tx_text.yview)
         tx_sb.pack(side="right", fill="y")
         tx_text.configure(yscrollcommand=tx_sb.set)
@@ -1592,12 +1593,12 @@ class PqWorkflowMixin:
         # Ctrl+Z is already wired by Tk class binding; bind it explicitly
         # too so it always reaches our edit_undo even if some future
         # bind_all swallows it.
-        tx_text.bind("<Control-z>",       _do_undo)
-        tx_text.bind("<Control-Z>",       _do_undo)
-        tx_text.bind("<Control-y>",       _do_redo)
-        tx_text.bind("<Control-Y>",       _do_redo)
-        tx_text.bind("<Control-Shift-z>", _do_redo)
-        tx_text.bind("<Control-Shift-Z>", _do_redo)
+        tx_text.bind(keys.seq("<Control-z>"),       _do_undo)
+        tx_text.bind(keys.seq("<Control-Z>"),       _do_undo)
+        tx_text.bind(keys.seq("<Control-y>"),       _do_redo)
+        tx_text.bind(keys.seq("<Control-Y>"),       _do_redo)
+        tx_text.bind(keys.seq("<Control-Shift-z>"), _do_redo)
+        tx_text.bind(keys.seq("<Control-Shift-Z>"), _do_redo)
 
         # ── Always-on read-only with right-click context menu ─────────
         # The transcript is permanently read-only.  Editing happens via
@@ -1607,10 +1608,10 @@ class PqWorkflowMixin:
         def _add_note(event=None):
             self._pq_add_margin_note()
             return "break"
-        tx_text.bind("<Control-m>", _add_note)
-        tx_text.bind("<Control-M>", _add_note)
-        self.bind("<Control-m>", _add_note)
-        self.bind("<Control-M>", _add_note)
+        tx_text.bind(keys.seq("<Control-m>"), _add_note)
+        tx_text.bind(keys.seq("<Control-M>"), _add_note)
+        self.bind(keys.seq("<Control-m>"), _add_note)
+        self.bind(keys.seq("<Control-M>"), _add_note)
 
         # Spacebar plays the current selection.  Shift+Space stays as a
         # convenience alias.
@@ -1643,9 +1644,11 @@ class PqWorkflowMixin:
         def _maybe_block_edit(event):
             if event.keysym in ALLOWED_KEYSYMS:
                 return None
-            ctrl_pressed = (event.state & 0x4) != 0
-            if ctrl_pressed:
-                if event.keysym.lower() in CTRL_EDIT_KEYSYMS:
+            # (On a Mac the shortcuts are on Command; Control still does
+            # the emacs editing there.)
+            if event.state & (0x4 | keys.MOD_MASK):
+                if event.state & 0x4 and \
+                        event.keysym.lower() in CTRL_EDIT_KEYSYMS:
                     return "break"
                 return None
             return "break"
@@ -1692,7 +1695,7 @@ class PqWorkflowMixin:
                 command=self._pq_play_selection,
                 state="normal" if has_sel else "disabled")
             menu.add_command(
-                label="Add margin note (Ctrl+M)",
+                label=keys.kbd("Add margin note (Ctrl+M)"),
                 command=self._pq_add_margin_note,
                 state="normal" if has_sel else "disabled")
             menu.add_separator()
@@ -1708,7 +1711,7 @@ class PqWorkflowMixin:
                 menu.tk_popup(event.x_root, event.y_root)
             finally:
                 menu.grab_release()
-        tx_text.bind("<Button-3>", _show_ctx)
+        keys.bind_menu(tx_text, _show_ctx)
 
         # Ctrl+R / F5 → re-render the transcript from the same in-memory
         # data.  Useful when iterating on rendering tweaks: change the
@@ -1718,8 +1721,8 @@ class PqWorkflowMixin:
         def _rerender(event=None, sess=session):
             self._pq_render_transcript_text(sess)
             return "break"
-        tx_text.bind("<Control-r>", _rerender)
-        tx_text.bind("<Control-R>", _rerender)
+        tx_text.bind(keys.seq("<Control-r>"), _rerender)
+        tx_text.bind(keys.seq("<Control-R>"), _rerender)
         tx_text.bind("<F5>",        _rerender)
         self.bind("<F5>", _rerender)
 
@@ -2648,8 +2651,8 @@ class PqWorkflowMixin:
             return "break"
         for seq in ("<Return>", "<KP_Enter>",
                     "<Control-Return>", "<Control-KP_Enter>"):
-            ent.bind(seq, _save_and_break)
-            win.bind(seq, _save_and_break)
+            ent.bind(keys.seq(seq), _save_and_break)
+            win.bind(keys.seq(seq), _save_and_break)
         win.bind("<Escape>", lambda e: win.destroy())
 
         self._center_dialog(win, 560, 320)
@@ -2850,7 +2853,7 @@ class PqWorkflowMixin:
                  wraplength=520, justify="left"
                  ).pack(anchor="w", pady=(0, 8))
         tk.Label(win,
-                 text="Ctrl+Enter to save · Esc to cancel",
+                 text=keys.kbd("Ctrl+Enter to save · Esc to cancel"),
                  font=FB, bg=BG, fg=SUB, padx=20).pack(anchor="w")
 
         ent = tk.Text(win, font=FB, bg=SURF2, fg=TEXT,
@@ -2886,10 +2889,10 @@ class PqWorkflowMixin:
         # Ctrl+Enter from anywhere in the dialog (incl. inside the Text
         # widget where Tk's class binding for <Return> would normally
         # eat the event).  Bind on both the window and the editor.
-        win.bind("<Control-Return>",       _save)
-        win.bind("<Control-KP_Enter>",     _save)
-        ent.bind("<Control-Return>",       _save)
-        ent.bind("<Control-KP_Enter>",     _save)
+        win.bind(keys.seq("<Control-Return>"),       _save)
+        win.bind(keys.seq("<Control-KP_Enter>"),     _save)
+        ent.bind(keys.seq("<Control-Return>"),       _save)
+        ent.bind(keys.seq("<Control-KP_Enter>"),     _save)
         win.bind("<Escape>", lambda e: win.destroy())
 
         self._center_dialog(win, 560, 380)
@@ -3085,7 +3088,7 @@ class PqWorkflowMixin:
 
         if not notes:
             tk.Label(inner,
-                     text=("  No notes yet.  In MARGIN mode (Ctrl+M), "
+                     text=keys.kbd("  No notes yet.  In MARGIN mode (Ctrl+M), "
                            "select text in the transcript and press Enter "
                            "to add one."),
                      font=FB, bg=SURF, fg=SUB, padx=8, pady=12,

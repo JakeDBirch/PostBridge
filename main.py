@@ -1,5 +1,6 @@
 import os
 import difflib
+import keys
 import script_check
 import script_normalize
 from utils import app_state_dir as _app_state_dir
@@ -251,20 +252,27 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         self.body.pack(fill="both", expand=True, padx=44, pady=(0, 14))
 
         # Global keyboard shortcuts — active on every screen
-        self.bind_all("<Control-s>",       lambda e: self._quick_save(self._footer_save_btn))
+        self.bind_all(keys.seq("<Control-s>"),       lambda e: self._quick_save(self._footer_save_btn))
         # Caps Lock turns Ctrl+s into Ctrl+S: Save As only with Shift held.
-        self.bind_all("<Control-S>",       lambda e: self._save_as()
+        self.bind_all(keys.seq("<Control-S>"),       lambda e: self._save_as()
                       if e.state & 0x0001 else
                       self._quick_save(self._footer_save_btn))
-        self.bind_all("<Control-o>",       lambda e: self._open_session())
-        self.bind_all("<Control-O>",       lambda e: self._open_session())
+        self.bind_all(keys.seq("<Control-o>"),       lambda e: self._open_session())
+        self.bind_all(keys.seq("<Control-O>"),       lambda e: self._open_session())
         # Quit, from any window: the same path as the title bar's X, so
         # the unsaved-work and running-transcription prompts still ask.
-        self.bind_all("<Control-q>",       self._quit_key)
-        self.bind_all("<Control-Q>",       self._quit_key)
+        self.bind_all(keys.seq("<Control-q>"),       self._quit_key)
+        self.bind_all(keys.seq("<Control-Q>"),       self._quit_key)
+        if keys.IS_MAC:
+            # The application menu's Quit (and the Dock's) take the same
+            # path, so they ask about unsaved work too.
+            try:
+                self.createcommand("tk::mac::Quit", self._quit_key)
+            except tk.TclError:
+                pass
         # Step 4 <-> Assembly, like Pro Tools' Edit / Mix toggle (the
         # Assembly window handles its own Ctrl+= to come back here).
-        self.bind_all("<Control-equal>",   lambda e: self._step4_to_assembly())
+        self.bind_all(keys.seq("<Control-equal>"),   lambda e: self._step4_to_assembly())
 
         # Unsaved-work guard — signature of the last-saved (or freshly
         # loaded) state.  _on_app_close compares it to the live state and
@@ -501,7 +509,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                     "<Control-Shift-z>", "<Control-Shift-Z>",
                     "<x>", "<X>"):
             try:
-                self.unbind_all(key)
+                self.unbind_all(keys.seq(key))
             except Exception:
                 pass
         self._s4_active_toggle = None
@@ -8466,10 +8474,10 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                   ).pack(side="right", padx=(0, 8))
 
         # Keyboard shortcuts for undo/redo
-        self.bind_all("<Control-z>",       self._s4_undo)
-        self.bind_all("<Control-Z>",       self._s4_undo)
-        self.bind_all("<Control-Shift-z>", self._s4_redo)
-        self.bind_all("<Control-Shift-Z>", self._s4_redo)
+        self.bind_all(keys.seq("<Control-z>"),       self._s4_undo)
+        self.bind_all(keys.seq("<Control-Z>"),       self._s4_undo)
+        self.bind_all(keys.seq("<Control-Shift-z>"), self._s4_redo)
+        self.bind_all(keys.seq("<Control-Shift-Z>"), self._s4_redo)
 
         # X — toggle IGNORE on the most-recently-clicked card
         self.bind_all("<x>", self._s4_x_toggle_ignore)
@@ -8669,7 +8677,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                     return _popup
 
                 _status_popup = _make_status_popup(res, stat_lbl)
-                stat_lbl.bind("<Button-3>", _status_popup)
+                keys.bind_menu(stat_lbl, _status_popup)
 
                 # ── Detail line ────────────────────────────────────────────────────
                 # Sub-clip count, timecode drift and the recorded timecode
@@ -8956,7 +8964,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                 for _w in [hdr, card, id_lbl, stat_lbl, _detail_lbl]:
                     _w.bind("<Button-1>", _hdr_click)
                 for _w in [hdr, card, id_lbl, _detail_lbl]:
-                    _w.bind("<Button-3>", _status_popup)
+                    keys.bind_menu(_w, _status_popup)
 
                 self._rv.append({
                     "skip_var": skip_var, "res": res, "card": card,
