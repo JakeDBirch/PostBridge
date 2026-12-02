@@ -51,7 +51,20 @@ never looked for — every sync then failed with "This file has no audio track".
 
 The build is Apple Silicon only; it will not launch on an Intel Mac.
 
-To ship it:
+To ship it, make the installer — a disk image with the app beside a shortcut
+to `/Applications` (plain `hdiutil`, nothing to install):
+
+```bash
+macos/make_dmg.sh dist/PostBridge.app PostBridge-mac.dmg
+```
+
+The script copies the app as built and never re-signs it. With
+`PB_CODESIGN_IDENTITY` set it signs the image itself. CI then notarizes and
+staples the image (after the app, which is stapled first), mounts it, and
+self-tests the app dragged out of it. *Untested on a real Mac / runner as of
+writing — written from the docs, like §4.*
+
+Or zip the bare app:
 
 ```bash
 ditto -c -k --keepParent dist/PostBridge.app PostBridge-mac.zip

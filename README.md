@@ -18,6 +18,7 @@ Pre-built app bundles are produced manually via [GitHub Actions](https://github.
    - **Build PostBridge — macOS (Apple Silicon)** → macOS M1/M2/M3, ~1.2 GB
 2. Click **Run workflow** → wait for the green check
 3. Open the completed run and download the artifact from the **Artifacts** section
+   - **macOS:** take **PostBridge-mac-arm64-dmg-…**, open the `.dmg` inside and drag **PostBridge** onto **Applications**. (The other artifact is the same app as a bare zipped `.app`.)
 
 No Python installation required — everything is bundled. Each workflow ships its build only; nothing else runs in parallel.
 

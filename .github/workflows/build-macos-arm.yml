@@ -1,8 +1,11 @@
 name: Build PostBridge — macOS (Apple Silicon)
 
 # Manual trigger only — Actions tab → "Build PostBridge — macOS
-# (Apple Silicon)" → Run workflow.  Produces the PostBridge-mac-arm64
-# artifact (.app bundle with the bundled tiny Whisper model).
+# (Apple Silicon)" → Run workflow.  Produces two artifacts, the same
+# app (with the bundled tiny Whisper model) packaged two ways:
+#   PostBridge-mac-arm64-dmg-…  the installer: open the .dmg and drag
+#                               PostBridge to Applications
+#   PostBridge-mac-arm64-…      the bare .app, zipped
 #
 # Apple Silicon (M-series) Macs only.  Rosetta 2 runs Intel code on
 # Apple Silicon, not the other way round, so this build will NOT launch
@@ -242,6 +245,71 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/selftest-zip.txt" || true
           exit $rc
+
+      - name: Build the installer (.dmg)
+        # The app (already stapled, when notarized) beside a shortcut to
+        # /Applications.  The image is signed with the Developer ID too
+        # when there is one; the app inside is copied, never re-signed.
+        run: macos/make_dmg.sh dist/PostBridge.app PostBridge-mac-arm64.dmg
+
+      - name: Notarize and staple the installer
+        # The image gets a ticket of its own, so a downloaded .dmg opens
+        # without a warning, offline too.
+        if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          out="$(xcrun notarytool submit PostBridge-mac-arm64.dmg "${auth[@]}" \
+                 --wait --timeout 2h --output-format json)" || true
+          echo "$out"
+          status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+          subid="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+          if [[ "$status" != "Accepted" ]]; then
+            echo "::error::Installer notarization status: ${status:-unknown}"
+            [[ -n "$subid" ]] && xcrun notarytool log "$subid" "${auth[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple PostBridge-mac-arm64.dmg
+          xcrun stapler validate PostBridge-mac-arm64.dmg
+
+      - name: Self-test the installer as a user would use it
+        # Mount the image, check what is on it, drag the app out (a copy)
+        # and run that -- so anything the image loses fails here.
+        run: |
+          if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
+            spctl --assess --type open --context context:primary-signature --verbose=4 PostBridge-mac-arm64.dmg
+          fi
+          mnt="$RUNNER_TEMP/dmg-mount"
+          rm -rf "$mnt" "$RUNNER_TEMP/from-dmg"
+          mkdir -p "$mnt" "$RUNNER_TEMP/from-dmg"
+          hdiutil attach PostBridge-mac-arm64.dmg -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          ls -la "$mnt"
+          [[ "$(readlink "$mnt/Applications")" == "/Applications" ]]
+          codesign --verify --deep --strict "$mnt/PostBridge.app"
+          ditto "$mnt/PostBridge.app" "$RUNNER_TEMP/from-dmg/PostBridge.app"
+          app="$RUNNER_TEMP/from-dmg/PostBridge.app"
+          codesign --verify --deep --strict "$app"
+          if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
+            xcrun stapler validate "$app"
+          fi
+          set +e
+          "$app/Contents/MacOS/PostBridge" --self-test "$RUNNER_TEMP/selftest-dmg.txt"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/selftest-dmg.txt" || true
+          exit $rc
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PostBridge-mac-arm64-dmg-${{ env.PB_BUILD_VERSION }}
+          path: PostBridge-mac-arm64.dmg
+          retention-days: 5
+          compression-level: 0        # a .dmg is already compressed
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

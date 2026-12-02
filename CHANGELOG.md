@@ -4,6 +4,9 @@
 
 ## December 2, 2026
 
+### macOS: an installer (.dmg)
+- **The macOS build now also produces `PostBridge-mac-arm64.dmg`.** Open it and drag PostBridge onto the Applications shortcut beside it. It is signed, notarized and stapled like the app when the signing secrets are set. The zipped `.app` is still built.
+
 ### macOS: the Mac's own shortcuts
 On a Mac every shortcut now uses the Mac's modifier keys, the way Pro Tools maps them between the two systems. Windows is unchanged.
 - **Ctrl is Command (⌘).** Save is ⌘S, Save As ⇧⌘S, Open ⌘O, Quit ⌘Q, Undo ⌘Z, Redo ⇧⌘Z (⌘Y still works), Step 4 / Assembly ⌘=, Find in recording ⌘F, Accept & next ⌘↩, pre-roll ⌘K, split ⌘E, margin note ⌘M.
