@@ -14,7 +14,7 @@ git clone https://github.com/JakeDBirch/PostBridge.git
 cd PostBridge
 ```
 
-Python 3.12 is what CI uses (`macos-14` runner) — match it. The build needs
+Python 3.12 is what CI uses (`macos-15` runner) — match it. The build needs
 **tkinter**, which the python.org installer bundles but bare Homebrew Python
 does not:
 
@@ -82,7 +82,7 @@ artifact name carries the same label.
 `python assets/icon/make_icons.py` (needs Pillow; outputs are committed).
 
 **CI equivalent:** `.github/workflows/build-macos-arm.yml` does the same thing
-on a GitHub `macos-14` runner (manual `workflow_dispatch`). `build.sh` was
+on a GitHub `macos-15` runner (manual `workflow_dispatch`). `build.sh` was
 rewritten to mirror it, so a local build and the CI artifact should now
 contain the same thing. If they diverge, that's a bug in one of them.
 
