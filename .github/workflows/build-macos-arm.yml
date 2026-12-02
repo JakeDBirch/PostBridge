@@ -1,8 +1,10 @@
 name: Build PostBridge — macOS (Apple Silicon)
 
 # Manual trigger only — Actions tab → "Build PostBridge — macOS
-# (Apple Silicon)" → Run workflow.  Produces the PostBridge-mac-arm64
-# artifact (.app bundle with the bundled tiny Whisper model).
+# (Apple Silicon)" → Run workflow.  Produces two artifacts: the
+# PostBridge-mac-arm64-installer disk image (.dmg — open it and drag
+# PostBridge onto Applications) and the PostBridge-mac-arm64 zip of the
+# bare .app, both with the bundled tiny Whisper model.
 #
 # Apple Silicon (M-series) Macs only.  Rosetta 2 runs Intel code on
 # Apple Silicon, not the other way round, so this build will NOT launch
@@ -242,6 +244,90 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/selftest-zip.txt" || true
           exit $rc
+
+      - name: Build the installer disk image (.dmg)
+        # The Mac counterpart of the Windows installer: a disk image that
+        # opens to PostBridge.app beside an Applications shortcut, to drag
+        # one onto the other.  Built from dist/PostBridge.app as it stands
+        # now, i.e. already stapled when notarization ran.  The app inside
+        # is copied, never re-signed; only the image itself is signed.
+        run: |
+          stage="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          ditto dist/PostBridge.app "$stage/PostBridge.app"
+          ln -s /Applications "$stage/Applications"
+          # hdiutil now and then fails with "Resource busy" on hosted
+          # runners; it succeeds on a retry.
+          ok=0
+          for attempt in 1 2 3 4; do
+            if hdiutil create -volname "PostBridge" -srcfolder "$stage" \
+                 -fs HFS+ -format UDZO -ov PostBridge-mac-arm64.dmg; then
+              ok=1; break
+            fi
+            echo "hdiutil create failed (attempt $attempt); retrying"
+            sleep 5
+          done
+          [[ "$ok" == 1 ]] || { echo "::error::could not create the disk image"; exit 1; }
+          if [[ -n "${PB_CODESIGN_IDENTITY:-}" ]]; then
+            codesign --sign "$PB_CODESIGN_IDENTITY" --timestamp PostBridge-mac-arm64.dmg
+            codesign --verify --verbose=2 PostBridge-mac-arm64.dmg
+          fi
+          ls -lh PostBridge-mac-arm64.dmg
+
+      - name: Notarize and staple the disk image
+        if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          out="$(xcrun notarytool submit PostBridge-mac-arm64.dmg "${auth[@]}" \
+                 --wait --timeout 2h --output-format json)" || true
+          echo "$out"
+          status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+          subid="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+          if [[ "$status" != "Accepted" ]]; then
+            echo "::error::Disk image notarization status: ${status:-unknown}"
+            [[ -n "$subid" ]] && xcrun notarytool log "$subid" "${auth[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple PostBridge-mac-arm64.dmg
+          xcrun stapler validate PostBridge-mac-arm64.dmg
+
+      - name: Self-test the app installed from the disk image
+        # Mount the image, copy the app out the way dragging it to
+        # Applications does, and test that copy — so the image is known
+        # to carry a complete, launchable, correctly signed app.
+        run: |
+          mnt="$RUNNER_TEMP/dmg-mnt"
+          inst="$RUNNER_TEMP/dmg-installed"
+          rm -rf "$mnt" "$inst"
+          mkdir -p "$mnt" "$inst"
+          if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
+            spctl --assess --type open --context context:primary-signature --verbose=4 PostBridge-mac-arm64.dmg
+          fi
+          hdiutil attach PostBridge-mac-arm64.dmg -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          [[ -L "$mnt/Applications" ]] || { echo "::error::no Applications shortcut in the disk image"; exit 1; }
+          ditto "$mnt/PostBridge.app" "$inst/PostBridge.app"
+          codesign --verify --deep --strict "$inst/PostBridge.app"
+          set +e
+          "$inst/PostBridge.app/Contents/MacOS/PostBridge" --self-test "$RUNNER_TEMP/selftest-dmg.txt"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/selftest-dmg.txt" || true
+          exit $rc
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PostBridge-mac-arm64-installer-${{ env.PB_BUILD_VERSION }}
+          path: PostBridge-mac-arm64.dmg
+          # Already compressed; don't spend time re-zipping.
+          compression-level: 0
+          retention-days: 5
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
