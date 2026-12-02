@@ -31,7 +31,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14        # Apple Silicon runner
+    runs-on: macos-15        # Apple Silicon runner
     env:
       HAVE_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
       HAVE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
