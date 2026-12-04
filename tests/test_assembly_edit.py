@@ -371,6 +371,7 @@ def test_step4_and_save_from_the_assembly(view):
 
 def test_panels_wrap_and_the_layout_is_kept(view):
     app, win = view
+    win.toggle_palette(True)
     win.toggle_section("MOUSE  ·  SPEAKERS")
     flow = win.legend
     win._top.sash_place(0, win._top.winfo_width() - 600, 0)
@@ -386,8 +387,61 @@ def test_panels_wrap_and_the_layout_is_kept(view):
     assert app._prefs["assembly_palette"]["MOUSE  ·  SPEAKERS"] is True
 
 
+def test_the_palette_is_away_until_asked_for_and_kept(view):
+    app, win = view
+    app.update()
+    assert not win.palette_shown()                  # away to start with
+    assert win.play_key.frame.winfo_ismapped()      # the transport: always there
+    win.cv.focus_force()
+    app.update()
+    win.cv.event_generate("<Alt-p>", when="now")    # Alt+P
+    app.update()
+    assert win.palette_shown() and app._prefs["assembly_palette_shown"] is True
+    assert win.play_key.frame.winfo_ismapped()
+    win.toggle_palette()
+    assert not win.palette_shown()
+    assert app._prefs["assembly_palette_shown"] is False
+    win.show_palette_at("TRANSCRIPT")               # from a menu: open at it
+    assert win.palette_shown()
+    assert win._sections["TRANSCRIPT"][2].winfo_manager()
+
+
+def test_the_menu_bar_has_every_command_with_its_key(view):
+    import assembly_view
+    app, win = view
+    assert win.win.cget("menu") == str(win.menubar)
+    bar = win.menubar
+    titles = [bar.entrycget(i, "label") for i in range(bar.index("end") + 1)]
+    assert titles == ["Session", "Edit", "Transport", "Monitor", "Spot",
+                      "View", "Transcript", "Help"]
+
+    def entries(title):
+        m = win._menus[title]
+        return {m.entrycget(i, "label"): (i, m.entrycget(i, "accelerator"))
+                for i in range(m.index("end") + 1)
+                if m.type(i) not in ("separator", "cascade")}
+    edit = entries("Edit")
+    assert edit["Start to insertion point"][1] == "A"
+    assert edit["Find in recording"][1] == "Ctrl+Shift+F"
+    assert entries("Spot")["Music inflection"][1] == "M"
+    # A toggle's tick reads the state as the menu opens, and works it.
+    snap = assembly_view._MONITOR["snap"]
+    win._sync_menus()
+    ticked = win._menus["Edit"].entrycget(edit["Snap"][0], "variable")
+    assert bool(win.win.getvar(ticked)) is snap
+    win._menus["Edit"].invoke(edit["Snap"][0])
+    assert assembly_view._MONITOR["snap"] is not snap
+    win._menus["Edit"].invoke(edit["Snap"][0])
+    assert assembly_view._MONITOR["snap"] is snap
+    view_ = entries("View")
+    win._menus["View"].invoke(view_["Palette"][0])
+    assert win.palette_shown()
+
+
 def test_the_transport_stays_and_the_palette_folds(view):
     app, win = view
+    win.toggle_palette(True)
+    app.update()
     assert win.play_key.frame.winfo_ismapped()      # the transport: always there
     f, head, flow = win._sections["EDIT"]
     assert flow.winfo_manager()                     # open to start with

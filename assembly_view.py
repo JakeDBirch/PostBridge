@@ -1113,9 +1113,13 @@ class AssemblyWindow(object):
 
     # ── Construction ─────────────────────────────────────────────────────
     def _build_ui(self):
-        """Script on the left, the controls in resizable panels to its
-        right, the track across the bottom.  Every divider drags, and the
-        layout is kept in the app's prefs for next time."""
+        """The menu bar over the transport, the script over the track, and
+        the palette of controls beside the script when it's asked for.
+        Every divider drags, and the layout is kept in the app's prefs for
+        next time."""
+        # The transport: always there, a strip across the top.
+        self._bar = tk.Frame(self.win, bg=SURF)
+        self._bar.pack(side="top", fill="x")
         self._outer = tk.PanedWindow(self.win, orient="vertical", bg=BORDER,
                                      sashwidth=6, bd=0, sashrelief="flat")
         self._outer.pack(fill="both", expand=True)
@@ -1175,12 +1179,11 @@ class AssemblyWindow(object):
             self.text.bind(seq, lambda e: "break")
         self._top.add(script, minsize=200, stretch="always")
 
-        # The controls: the transport, always there, over a palette of
-        # sections that fold to their titles, scrolling when they run long.
+        # The palette: every control as a button with its key, in sections
+        # that fold to their titles, scrolling when they run long.  Beside
+        # the script only when it's shown (View > Palette).
         self._side = tk.Frame(self._top, bg=BORDER)
-        self._top.add(self._side, minsize=180, stretch="never")
-        self._fixed = tk.Frame(self._side, bg=BORDER)
-        self._fixed.pack(side="top", fill="x")
+        self._fixed = self._bar
         pal = tk.Frame(self._side, bg=BORDER)
         pal.pack(side="top", fill="both", expand=True)
         self._pal_cv = tk.Canvas(pal, bg=BORDER, highlightthickness=0, bd=0)
@@ -1199,6 +1202,9 @@ class AssemblyWindow(object):
         self._sections = {}              # title -> (frame, header, flow)
         self._build_panels()
         self._bind_palette_wheel(self._pal_cv)
+        if self._palette_kept():
+            self._top.add(self._side, minsize=180, stretch="never")
+        self._build_menus()
 
         # Track pane: the cut view's track, or the source view, over the
         # status line (_show_view packs one or the other).
@@ -1254,6 +1260,10 @@ class AssemblyWindow(object):
         # The script as written, or set against what was said.
         for seq in ("<Alt-s>", "<Alt-S>"):
             self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_only(),
+                                          "break")[1])
+        # The palette, beside the script or away.
+        for seq in ("<Alt-p>", "<Alt-P>"):
+            self.win.bind(keys.seq(seq), lambda e: (self.toggle_palette(),
                                           "break")[1])
 
     # What the script's colours and styles mean: (sample, its look, meaning).
@@ -1323,15 +1333,16 @@ class AssemblyWindow(object):
         """One section of controls: a title and its buttons, wrapping to the
         width.  In the palette its title folds it away and opens it again
         (kept in prefs); `fixed`, the transport, is always open."""
-        f = tk.Frame(self._fixed if fixed else self._palette, bg=SURF)
+        if fixed:                        # the transport strip: no title
+            flow = _Flow(self._bar, pad=16, bg=SURF)
+            flow.pack(fill="x", padx=8, pady=4)
+            return flow
+        f = tk.Frame(self._palette, bg=SURF)
         f.pack(side="top", fill="x", pady=(0, 1))
         head = tk.Label(f, text=title, font=(FB[0], 9, "bold"), bg=SURF,
                         fg=SUB, anchor="w")
         head.pack(fill="x", padx=8, pady=(6, 2))
         flow = _Flow(f, pad=16, bg=SURF)
-        if fixed:
-            flow.pack(fill="x", padx=8, pady=(0, 6))
-            return flow
         self._sections[title] = (f, head, flow)
         head.config(cursor="hand2")
         head.bind("<Button-1>", lambda _e, t=title: self.toggle_section(t))
@@ -1568,6 +1579,215 @@ class AssemblyWindow(object):
         self._show_rate()
         self._show_monitor()
 
+    # ── The palette, shown or away ──────────────────────────────────────
+    def _palette_kept(self):
+        return bool((self._layout_prefs() or {}).get("assembly_palette_shown",
+                                                     False))
+
+    def palette_shown(self):
+        try:
+            return str(self._side) in [str(w) for w in self._top.panes()]
+        except tk.TclError:
+            return False
+
+    def toggle_palette(self, on=None):
+        """Alt+P: the palette of controls beside the script, or away --
+        every command is in the menus either way.  Kept in prefs."""
+        shown = self.palette_shown()
+        on = (not shown) if on is None else bool(on)
+        if on and not shown:
+            self._top.add(self._side, minsize=180, stretch="never")
+            self.win.update_idletasks()
+            lay = (self._layout_prefs() or {}).get("assembly_layout") or {}
+            try:
+                w = max(1, self._top.winfo_width())
+                self._top.sash_place(0, int(w * lay.get("script", 0.6)), 0)
+            except (tk.TclError, TypeError, ValueError, AttributeError):
+                pass
+        elif not on and shown:
+            self._save_layout()          # its width, for next time
+            self._top.forget(self._side)
+        prefs = self._layout_prefs()
+        if prefs is not None and on != shown:
+            prefs["assembly_palette_shown"] = on
+            save = getattr(self.app, "_save_prefs", None)
+            if callable(save):
+                save()
+
+    def show_palette_at(self, title):
+        """The palette, open at one section, scrolled to it."""
+        self.toggle_palette(True)
+        if title in self._sections and not self._sections[title][2].winfo_manager():
+            self.toggle_section(title)
+        self.win.update_idletasks()
+        try:
+            f = self._sections[title][0]
+            self._pal_cv.yview_moveto(
+                f.winfo_y() / float(max(1, self._palette.winfo_height())))
+        except (KeyError, tk.TclError):
+            pass
+
+    def _build_menus(self):
+        """The window's menu bar: every command, with its key, where you'd
+        look for it.  Toggles carry a tick, read afresh each time a menu
+        opens."""
+        bar = tk.Menu(self.win, tearoff=0)
+        self._menus = {}
+        self._menu_checks = []           # [(var, its state now)]
+        self._menu_labels = []           # [(menu, index, its label now)]
+
+        def menu(title, parent=bar):
+            m = tk.Menu(parent, tearoff=0, postcommand=self._sync_menus)
+            parent.add_cascade(label=title, menu=m)
+            self._menus[title] = m
+            return m
+
+        def cmd(m, label, k, fn, live=None):
+            m.add_command(label=label, accelerator=keys.kbd(k), command=fn)
+            if live is not None:
+                self._menu_labels.append((m, m.index("end"), live))
+
+        def check(m, label, k, fn, get, live=None):
+            v = tk.BooleanVar(self.win, value=bool(get()))
+            m.add_checkbutton(label=label, accelerator=keys.kbd(k),
+                              variable=v, command=fn)
+            self._menu_checks.append((v, get))
+            if live is not None:
+                self._menu_labels.append((m, m.index("end"), live))
+
+        m = menu("Session")
+        cmd(m, "Back to Step 4", "Ctrl+=", self.to_step4)
+        cmd(m, "Save", "Ctrl+S", self.save)
+        m.add_separator()
+        cmd(m, "Read Pro Tools edits…", "", self.read_pro_tools_back)
+        m.add_separator()
+        cmd(m, "Close", "", self.close)
+
+        m = menu("Edit")
+        cmd(m, "Undo", "Ctrl+Z", self.app._s4_undo)
+        cmd(m, "Redo", "Ctrl+Shift+Z", self.app._s4_redo)
+        m.add_separator()
+        cmd(m, "Delete selection", "Del", self._delete_key)
+        cmd(m, "Delete, leave the time", "Shift+Del",
+            lambda: self.delete_range(lift=True))
+        cmd(m, "Split", "B", self.split)
+        cmd(m, "Cut ½ s out", "C", self.cut_out)
+        cmd(m, "Heal cut", "H", self.heal)
+        m.add_separator()
+        cmd(m, "Start to insertion point", "A", lambda: self.set_point("in"))
+        cmd(m, "End to insertion point", "S", lambda: self.set_point("out"))
+        cmd(m, "Fade in to insertion point", "D",
+            lambda: self.fade_to_playhead("in"))
+        cmd(m, "Fade out from insertion point", "G",
+            lambda: self.fade_to_playhead("out"))
+        cmd(m, "Fade", "F", self.apply_fade)
+        m.add_separator()
+        cmd(m, "Nudge earlier", ",", lambda: self.nudge(-1))
+        cmd(m, "Nudge later", ".", lambda: self.nudge(1))
+        cmd(m, "Nudge later by default gap", "/", self.nudge_gap)
+        sub = tk.Menu(m, tearoff=0)
+        m.add_cascade(label="Nudge by", menu=sub)
+        self._nudge_var = tk.DoubleVar(self.win, value=_MONITOR["nudge_s"])
+        for v in NUDGES:
+            sub.add_radiobutton(
+                label="{:g} s".format(v) if v >= 1 else "{:g} ms".format(v * 1000),
+                variable=self._nudge_var, value=v,
+                command=lambda v=v: self._nudge_from_menu(v))
+        m.add_separator()
+        check(m, "Snap", "Shift+G", self.toggle_snap, lambda: self.snap_key.on)
+        m.add_separator()
+        cmd(m, "Accept & next", "Ctrl+Enter", self.accept_next)
+        m.add_separator()
+        cmd(m, "Find in script", "Ctrl+F", self.find_text)
+        cmd(m, "Find in recording", "Ctrl+Shift+F", self.find_in_recording)
+        m.add_separator()
+        cmd(m, "Default gap and fades…", "",
+            lambda: self.show_palette_at("EDIT"))
+
+        m = menu("Transport")
+        cmd(m, "Play / Stop", "Space", self.toggle_play)
+        cmd(m, "Stop  (again: back to start)", "0", lambda: self.stop(key=True))
+        cmd(m, "Return to zero", "Home", self.return_to_zero)
+        m.add_separator()
+        cmd(m, "Slower", "[", lambda: self.step_rate(-1))
+        cmd(m, "Faster", "]", lambda: self.step_rate(1))
+        m.add_separator()
+        check(m, "Pre-roll", "Ctrl+K", self.toggle_preroll,
+              lambda: self.preroll_key.on,
+              live=lambda: self.preroll_key.lbl.cget("text") or "Pre-roll")
+        cmd(m, "Longer pre-roll", "", lambda: self.step_preroll(1))
+        cmd(m, "Shorter pre-roll", "", lambda: self.step_preroll(-1))
+
+        m = menu("Monitor")
+        check(m, "Normalize", "", self.toggle_normalize, lambda: self.norm_key.on)
+        check(m, "Insertion follows playback", "Shift+N", self.toggle_return,
+              lambda: self.return_key.on)
+        check(m, "Follow playhead", "Shift+F", self.toggle_follow,
+              lambda: self.follow_key.on)
+        check(m, "Script follows words", "Alt+F", self.toggle_script_follow,
+              lambda: self.script_key.on)
+        check(m, "Skip edits", "Shift+S", self.toggle_skip_cuts,
+              lambda: self.skip_key.on)
+
+        m = menu("Spot")
+        cmd(m, "Music inflection", "M",
+            lambda: self.drop_marker("music_inflection"))
+        cmd(m, "SFX", "X", lambda: self.drop_marker("sfx"))
+        cmd(m, "Note", "N", lambda: self.drop_marker("note"))
+
+        m = menu("View")
+        check(m, "Show surrounding audio", "Enter", self.toggle_view,
+              lambda: self.view_key.on)
+        check(m, "Script only", "Alt+S", self.toggle_script_only,
+              lambda: self.script_only_key.on)
+        check(m, "Script key", "", self.toggle_script_key,
+              lambda: bool(self._script_key[2].winfo_manager()))
+        check(m, "Palette", "Alt+P", self.toggle_palette, self.palette_shown)
+        m.add_separator()
+        cmd(m, "Zoom in", "T", lambda: self.zoom(1.5))
+        cmd(m, "Zoom out", "R", lambda: self.zoom(1 / 1.5))
+        cmd(m, "Zoom out full", "Alt+A", self.fit)
+        m.add_separator()
+        cmd(m, "Previous pull", "←", lambda: self._neighbour(-1))
+        cmd(m, "Next pull", "→", lambda: self._neighbour(1))
+
+        m = menu("Transcript")
+        cmd(m, "Transcribe again", "", self._refine_again,
+            live=lambda: self.refine_key.lbl.cget("text"))
+        cmd(m, "Model and progress…", "",
+            lambda: self.show_palette_at("TRANSCRIPT"))
+
+        m = menu("Help")
+        cmd(m, "Mouse and speakers…", "",
+            lambda: self.show_palette_at("MOUSE  ·  SPEAKERS"))
+
+        self.win.config(menu=bar)
+        self.menubar = bar
+
+    def _nudge_from_menu(self, v):
+        self.set_nudge(v)
+        for k, b in self.nudge_keys.items():
+            b.set_on(k == v)
+
+    def _sync_menus(self):
+        """Each tick and changing label as things are now, as a menu opens."""
+        for v, get in self._menu_checks:
+            try:
+                v.set(bool(get()))
+            except tk.TclError:
+                pass
+        for m, i, live in self._menu_labels:
+            text = live()
+            try:
+                m.entryconfigure(i, label=text or "Transcribe again",
+                                 state="normal" if text else "disabled")
+            except tk.TclError:
+                pass
+        try:
+            self._nudge_var.set(_MONITOR["nudge_s"])
+        except tk.TclError:
+            pass
+
     def _show_legend(self):
         """Swatches for the speakers on the track, refreshed as they change."""
         for w in self._legend_items:
@@ -1603,7 +1823,8 @@ class AssemblyWindow(object):
             h = max(1, self._outer.winfo_height())
             w = max(1, self._top.winfo_width())
             self._outer.sash_place(0, 0, int(h * lay.get("track", 0.42)))
-            self._top.sash_place(0, int(w * lay.get("script", 0.6)), 0)
+            if self.palette_shown():
+                self._top.sash_place(0, int(w * lay.get("script", 0.6)), 0)
         except (tk.TclError, TypeError, ValueError, AttributeError):
             pass
 
@@ -1614,10 +1835,14 @@ class AssemblyWindow(object):
         try:
             h = max(1, self._outer.winfo_height())
             w = max(1, self._top.winfo_width())
+            old = prefs.get("assembly_layout")
+            old = old if isinstance(old, dict) else {}
             prefs["assembly_layout"] = {
                 "v":      LAYOUT_V,
                 "track":  self._outer.sash_coord(0)[1] / float(h),
-                "script": self._top.sash_coord(0)[0] / float(w)}
+                "script": (self._top.sash_coord(0)[0] / float(w)
+                           if self.palette_shown()
+                           else old.get("script", 0.6))}
         except tk.TclError:
             return
         save = getattr(self.app, "_save_prefs", None)

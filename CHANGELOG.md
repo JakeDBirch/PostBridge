@@ -4,6 +4,12 @@
 
 ## December 4, 2026
 
+### Assembly: a menu bar, and the palette out of the way
+- The Assembly window has a menu bar: **Session, Edit, Transport, Monitor, Spot, View, Transcript, Help**. Every command is in it with its key beside it, and toggles (Snap, Follow playhead, Skip edits, Script only and the rest) carry a tick.
+- The transport is a strip across the top of the window, always there.
+- The palette of buttons is hidden to start with, giving its width back to the script. **View > Palette** (Alt+P) brings it back beside the script; it stays the way you left it.
+- Things that still live only in the palette open it at the right place: **Edit > Default gap and fades…**, **Transcript > Model and progress…**, **Help > Mouse and speakers…**.
+
 ### Assembly: read Pro Tools edits back into the cut
 - **Read Pro Tools edits** (Edit panel) reads the Pro Tools session the cut was exported to and brings back what you changed there. It shows the list first; **APPLY TO THE CUT** makes the changes as one undo step.
 - **What comes back:** a clip's trimmed start or end, a clip cut into more regions (with the silence you left between them), a deleted clip or a deleted pull (the pull is set to IGNORE), and the silence between pulls.
