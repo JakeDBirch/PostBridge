@@ -1230,10 +1230,22 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         frames = self.__dict__.get("_wheel_frames") or {}
         if ".popdown" in path:
             return None                  # a dropdown list scrolls itself
+        # A pop-up window is its opener's child, so its path runs through
+        # the scrolling frame the opener sits in -- but it is not IN that
+        # frame.  The app's own dropdown lists are such windows: the wheel
+        # over an open list scrolled the page behind it as well as the list.
+        try:
+            window = str(self.tk.call("winfo", "toplevel", path))
+        except tk.TclError:
+            return None
         while path and path != ".":
             st = frames.get(path)
             if st is not None:
-                return st
+                try:
+                    same = str(st["canvas"].winfo_toplevel()) == window
+                except tk.TclError:
+                    same = False
+                return st if same else None
             path = path.rsplit(".", 1)[0]
         return None
 

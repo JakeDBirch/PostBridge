@@ -134,3 +134,28 @@ def test_the_real_event_reaches_the_router(app):
                        rooty=row.winfo_rooty() + 5, when="now")
     _settle(app)
     assert cv.yview()[0] > 0.0
+
+
+def test_an_open_dropdown_list_does_not_scroll_the_page_behind_it(app, monkeypatch):
+    """The app's own dropdown opens its list as a window that is a child of
+    the dropdown, so the list's path runs through the scrolling frame the
+    dropdown sits in.  The wheel over the list scrolled that page too."""
+    import gui_components
+    from gui_components import _FlatDropdown
+    sf, canvas = _tall(app, app)
+    var = tk.StringVar(value="a")
+    dd = _FlatDropdown(sf, var, [chr(97 + i) for i in range(20)])
+    dd.pack()
+    _settle(app)
+    dd._open()
+    _settle(app)
+    try:
+        assert str(dd._lb).startswith(str(canvas))          # nested by path...
+        assert app._wheel_frame_of(str(dd._lb)) is None      # ...but not in it
+        app._wheel_route(_Ev(dd._lb))
+        _settle(app)
+        assert canvas.yview()[0] == 0.0
+        # The dropdown itself, closed, is still part of the page.
+        assert app._wheel_frame_of(str(dd))["canvas"] is canvas
+    finally:
+        dd._close()
