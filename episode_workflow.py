@@ -336,39 +336,117 @@ class EpisodeWorkflowMixin:
         self._btn(hdr, "CHANGE FOLDER…", self._ep_start, small=True
                   ).pack(side="right", padx=(0, 6))
         tk.Label(self.body, text=ep["root"], font=FB, bg=BG, fg=SUB).pack(anchor="w")
-        sm = EP.summary(ep)
-        tk.Label(self.body,
-                 text="{} recording{}  ·  {} camera file{}  "
-                      "·  {} file{} put aside".format(
-                          sm["audio"], "" if sm["audio"] == 1 else "s",
-                          sm["video"], "" if sm["video"] == 1 else "s",
-                          sm["aside"], "" if sm["aside"] == 1 else "s"),
-                 font=FB, bg=BG, fg=SUB).pack(anchor="w", pady=(2, 8))
+        self._ep_summary = tk.Label(self.body, text=self._ep_summary_text(),
+                                    font=FB, bg=BG, fg=SUB)
+        self._ep_summary.pack(anchor="w", pady=(2, 8))
 
         sf = self._scroll_frame(self.body)
         self._ep_canvas = self._last_scroll_canvas     # for _ep_redraw
-        self._ep_render_stages(sf)
-        self._ep_render_pool(sf)
-        self._ep_render_aside(sf)
+        self._ep_page = sf
+        sf._ep_of = ep
+        self._ep_fill(sf)
+
+    def _ep_summary_text(self):
+        sm = EP.summary(self._ep)
+        return ("{} recording{}  ·  {} camera file{}  "
+                "·  {} file{} put aside".format(
+                    sm["audio"], "" if sm["audio"] == 1 else "s",
+                    sm["video"], "" if sm["video"] == 1 else "s",
+                    sm["aside"], "" if sm["aside"] == 1 else "s"))
+
+    # -- drawing only what changed ------------------------------------------
+    # Every label, button and row frame is a window of its own, and opening
+    # one is what a screen's draw time is made of.  So an edit does not draw
+    # the page again: each piece of it -- a card, a heading, a file's row --
+    # says what it shows, and one that would show the same again is kept.
+    # Assigning a file draws its row and the two headings it moved between.
+
+    def _ep_sync(self, parent, blocks):
+        """Bring *parent*'s packed pieces in line with *blocks*, in order:
+        [(key, shows, build)].  A piece already there under its key that
+        shows the same is kept; any other is made by build(parent), which
+        packs it and returns it.  Returns {key: widget}."""
+        have = parent.__dict__.setdefault("_ep_blocks", {})
+        stale = self.__dict__.setdefault("_ep_stale", set())
+        now = {}
+        for key, shows, build in blocks:
+            while key in now:                 # the same thing listed twice
+                key = (key, "again")
+            old = have.get(key)
+            if old is not None and old[0] == shows and key not in stale \
+                    and old[1].winfo_exists():
+                now[key] = old
+                continue
+            if old is not None:
+                old[1].destroy()
+            now[key] = (shows, build(parent))
+        for key in [k for k in have if k not in now]:
+            have[key][1].destroy()
+        order = [w for _shows, w in now.values()]
+        if parent.pack_slaves() != order:
+            for i, w in enumerate(order):
+                if i:
+                    w.pack_configure(after=order[i - 1])
+                else:
+                    first = parent.pack_slaves()[0]
+                    if first is not w:
+                        w.pack_configure(before=first)
+        parent._ep_blocks = now
+        return {k: w for k, (_shows, w) in now.items()}
+
+    def _ep_fill(self, sf):
+        """The page's cards, each brought up to date."""
+        ep = self._ep
+        aside = [(r, rec) for r, rec in ep["media"].items()
+                 if rec["status"] not in ("source", "mix")]
+        blocks = [
+            ("stages", self._ep_stages_shows(), self._ep_render_stages),
+            ("pool", None, lambda p: self._ep_card(
+                p, "MEDIA POOL",
+                "every recording and camera, and the token it is assigned to")),
+        ]
+        if aside:
+            blocks.append(("aside", None, lambda p: self._ep_card(p, "PUT ASIDE", " ")))
+        cards = self._ep_sync(sf, blocks)
+        self._ep_render_pool(cards["pool"]._ep_body)
+        if aside:
+            cards["aside"]._ep_note.config(
+                text="  {} files, with the reason; nothing here is deleted".format(len(aside)))
+            self._ep_render_aside(cards["aside"]._ep_body, aside)
+        self._ep_stale.clear()
 
     # -- cards ------------------------------------------------------------
 
     def _ep_card(self, parent, title, note=None):
+        """A titled card, packed.  Its contents go in card._ep_body."""
         card = tk.Frame(parent, bg=SURF, highlightbackground=BORDER, highlightthickness=1)
         card.pack(fill="x", pady=(0, 8), padx=2)
         h = tk.Frame(card, bg=SURF)
         h.pack(fill="x", padx=12, pady=(10, 4))
         tk.Label(h, text=title, font=FL, bg=SURF, fg=ACCENT).pack(side="left")
         if note:
-            tk.Label(h, text="  " + note, font=FB, bg=SURF, fg=SUB).pack(side="left")
+            card._ep_note = tk.Label(h, text="  " + note, font=FB, bg=SURF, fg=SUB)
+            card._ep_note.pack(side="left")
         body = tk.Frame(card, bg=SURF)
         body.pack(fill="x", padx=12, pady=(0, 10))
-        return body
+        card._ep_body = body
+        return card
+
+    def _ep_stages_shows(self):
+        """What the STAGES card says: it is drawn again when this changes."""
+        ep = self._ep
+        links = ep.get("links", {})
+        gd = links.get("gdoc") or {}
+        return (len(EP.pq_session_list(ep)), links.get("script"), links.get("aaf"),
+                gd.get("id"), gd.get("name"), gd.get("tab_name"),
+                self._ep_script_state()
+                if links.get("script") or gd.get("id") else None)
 
     def _ep_render_stages(self, parent):
         ep = self._ep
-        body = self._ep_card(parent, "STAGES",
+        card = self._ep_card(parent, "STAGES",
                              "each one opens with the pool below already assigned")
+        body = card._ep_body
         links = ep.get("links", {})
         n_sessions = len(EP.pq_session_list(ep))
         rows = [
@@ -423,6 +501,7 @@ class EpisodeWorkflowMixin:
                                  fg=state[1]).pack(side="left", padx=(12, 0))
                     self._btn(r, "VIEW SCRIPT", self._ep_view_script, small=True
                               ).pack(side="left", padx=(12, 0))
+        return card
 
     def _ep_script_names(self):
         """(tokens, part names) of the linked script, in script order;
@@ -492,7 +571,7 @@ class EpisodeWorkflowMixin:
         if not path:
             return
         ep.setdefault("links", {})["script"] = EP.rel(ep, path)
-        self._ep_view()
+        self._ep_redraw()
 
     @staticmethod
     def _ep_fmt_dur(d):
@@ -511,7 +590,8 @@ class EpisodeWorkflowMixin:
     _EP_NEW  = "new token…"
     _EP_ADD  = "+ token"
 
-    def _ep_render_pool(self, parent):
+    def _ep_render_pool(self, body):
+        """The pool card's contents, brought up to date."""
         ep = self._ep
         # With a script linked, the clear matches are filled in.
         tokens, part_names = self._ep_script_names()
@@ -519,11 +599,8 @@ class EpisodeWorkflowMixin:
         if tokens:
             auto.update(EP.assign_script_tokens(ep, tokens))
         rows = EP.pool_rows(ep)
-        body = self._ep_card(parent, "MEDIA POOL",
-                             "every recording and camera, and the token it is assigned to")
         if not rows:
-            tk.Label(body, text="Nothing in the pool yet.  Files put aside below can "
-                                "be added to it.", font=FB, bg=SURF, fg=SUB).pack(anchor="w")
+            self._ep_sync(body, [("empty", None, self._ep_pool_empty)])
             return
 
         # Headings: the script's tokens in script order, any others, the
@@ -538,25 +615,20 @@ class EpisodeWorkflowMixin:
             headings.append(None)
         options = [self._EP_NONE] + list(tokens) + other_tok + vo_all + other_vo \
             + [self._EP_NEW]
+        self._ep_headings = headings
+
+        script = os.path.basename(ep.get("links", {}).get("script") or "")
+        said = "tokens from {}".format(script) if tokens else (
+            "No script linked yet: type tokens with “{}”, or link the "
+            "script above to choose from its own.".format(self._EP_NEW))
+        blocks = [("bar", said, lambda p: self._ep_pool_bar(p, said))]
+        for label in headings:
+            colour = _token_color(label)
+            blocks.append((("card", label), colour,
+                           lambda p, l=label, c=colour: self._ep_pool_card(p, l, c)))
+        cards = self._ep_sync(body, blocks)
 
         opened = self.__dict__.setdefault("_ep_open", {})
-        bar = tk.Frame(body, bg=SURF)
-        bar.pack(fill="x", pady=(0, 2))
-        script = os.path.basename(ep.get("links", {}).get("script") or "")
-        tk.Label(bar, font=FB, bg=SURF, fg=SUB,
-                 text="tokens from {}".format(script) if tokens else
-                 "No script linked yet: type tokens with “{}”, or link the "
-                 "script above to choose from its own.".format(self._EP_NEW)
-                 ).pack(side="left")
-
-        def _all(state):
-            for h in headings:
-                opened[h] = state
-            self._ep_redraw()
-        self._btn(bar, "COLLAPSE ALL", lambda: _all(False), small=True).pack(side="right")
-        self._btn(bar, "EXPAND ALL", lambda: _all(True), small=True
-                  ).pack(side="right", padx=(0, 6))
-
         shared = EP.shared_files(ep)
         spans = {}
         # Files nobody has named yet that go together: numbered, so it shows
@@ -570,77 +642,142 @@ class EpisodeWorkflowMixin:
             mine = sorted((r for r in rows if r["label"] == label),
                           key=lambda r: (r["group"] or "~", r["kind"] != "audio",
                                          os.path.basename(r["rel"]).lower()))
-            colour = _token_color(label)
+            card = cards[("card", label)]
             n_rec = sum(1 for r in mine if r["kind"] == "audio")
-            n_cam = len(mine) - n_rec
-            is_open = opened.setdefault(label, len(mine) <= 8)
-            card = tk.Frame(body, bg=SURF2, highlightbackground=BORDER, highlightthickness=1)
-            card.pack(fill="x", pady=3)
-            tk.Frame(card, bg=colour, width=5).pack(side="left", fill="y")
-            inner = tk.Frame(card, bg=SURF2)
-            inner.pack(side="left", fill="x", expand=True)
-            top = tk.Frame(inner, bg=SURF2)
-            top.pack(fill="x", padx=10, pady=(6, 6))
-            arrow = tk.Label(top, text="▼" if is_open else "▶", font=FB,
-                             bg=SURF2, fg=ACCENT, cursor="hand2")
-            arrow.pack(side="left", padx=(0, 6))
-            title = tk.Label(top, text=label or self._EP_NONE, font=FBT, bg=SURF2,
-                             fg=TEXT if label else SUB, cursor="hand2")
-            title.pack(side="left")
-            count = tk.Label(top, text="   {} recording{} · {} camera{}".format(
-                                 n_rec, "" if n_rec == 1 else "s",
-                                 n_cam, "" if n_cam == 1 else "s"),
-                             font=FB, bg=SURF2, fg=SUB, cursor="hand2")
-            count.pack(side="left")
             groups = {r["group"] for r in mine if r["group"]}
-            if label and groups & auto:
-                tk.Label(top, text="   from the script", font=FB, bg=SURF2, fg=SUB
-                         ).pack(side="left")
-            if any(ep["sources"][g].get("session") for g in groups):
-                tk.Label(top, text="   transcribed", font=FB, bg=SURF2, fg=SUCCESS
-                         ).pack(side="left")
-            if label and not label.startswith("VO: "):
-                self._btn(top, "RENAME", lambda l=label: self._ep_pool_rename(l),
-                          small=True).pack(side="right")
-            det = tk.Frame(inner, bg=SURF2)
-            if is_open:
-                det.pack(fill="x", pady=(0, 4))
+            self._ep_pool_card_top(card, label, (
+                n_rec, len(mine) - n_rec, bool(label and groups & auto),
+                any(ep["sources"][g].get("session") for g in groups)))
+            self._ep_pool_card_show(card, opened.setdefault(label, len(mine) <= 8))
 
-            def _toggle(_e=None, h=label, d=det, a=arrow):
-                opened[h] = not opened.get(h)
-                if opened[h]:
-                    d.pack(fill="x", pady=(0, 4))
-                else:
-                    d.pack_forget()
-                a.config(text="▼" if opened[h] else "▶")
-            for w in (arrow, title, count):
-                w.bind("<Button-1>", _toggle)
-
+            blocks = []
             for r in mine:
                 if r["group"] and r["group"] not in spans:
                     spans[r["group"]] = EP.source_spans(ep, r["group"])
-                self._ep_pool_row(det, r, options, shared,
-                                  spans.get(r["group"], {}), sets.get(r["group"]))
+                parts = self._ep_pool_row_parts(r, options, shared,
+                                                spans.get(r["group"], {}),
+                                                sets.get(r["group"]))
+                blocks.append(((r["rel"], r["kind"], r["group"]), parts,
+                               lambda p, r=r, parts=parts: self._ep_pool_row(p, r, parts)))
+            self._ep_sync(card._ep_det, blocks)
 
-    def _ep_pool_row(self, parent, row, options, shared, spans, linked_set):
+    def _ep_pool_empty(self, parent):
+        lbl = tk.Label(parent, text="Nothing in the pool yet.  Files put aside below can "
+                                    "be added to it.", font=FB, bg=SURF, fg=SUB)
+        lbl.pack(anchor="w")
+        return lbl
+
+    def _ep_pool_bar(self, parent, said):
+        bar = tk.Frame(parent, bg=SURF)
+        bar.pack(fill="x", pady=(0, 2))
+        tk.Label(bar, font=FB, bg=SURF, fg=SUB, text=said).pack(side="left")
+
+        def _all(state):
+            opened = self.__dict__.setdefault("_ep_open", {})
+            for h in self._ep_headings:
+                opened[h] = state
+            self._ep_redraw()
+        self._btn(bar, "COLLAPSE ALL", lambda: _all(False), small=True).pack(side="right")
+        self._btn(bar, "EXPAND ALL", lambda: _all(True), small=True
+                  ).pack(side="right", padx=(0, 6))
+        return bar
+
+    def _ep_pool_card(self, parent, label, colour):
+        """A token's card, empty: its heading line and its files' rows are
+        kept up to date by _ep_render_pool."""
+        card = tk.Frame(parent, bg=SURF2, highlightbackground=BORDER, highlightthickness=1)
+        card.pack(fill="x", pady=3)
+        tk.Frame(card, bg=colour, width=5).pack(side="left", fill="y")
+        inner = tk.Frame(card, bg=SURF2)
+        inner.pack(side="left", fill="x", expand=True)
+        card._ep_inner = inner
+        card._ep_det = tk.Frame(inner, bg=SURF2)
+        card._ep_top = card._ep_top_shows = card._ep_arrow = None
+        return card
+
+    def _ep_pool_card_top(self, card, label, shows):
+        """The card's heading line, drawn again when what it says changed."""
+        if card._ep_top_shows == shows:
+            return
+        if card._ep_top is not None:
+            card._ep_top.destroy()
+        n_rec, n_cam, from_script, transcribed = shows
+        top = tk.Frame(card._ep_inner, bg=SURF2)
+        card._ep_det.pack_forget()            # the heading goes above the rows
+        top.pack(fill="x", padx=10, pady=(6, 6))
+        arrow = tk.Label(top, text="▶", font=FB, bg=SURF2, fg=ACCENT, cursor="hand2")
+        arrow.pack(side="left", padx=(0, 6))
+        title = tk.Label(top, text=label or self._EP_NONE, font=FBT, bg=SURF2,
+                         fg=TEXT if label else SUB, cursor="hand2")
+        title.pack(side="left")
+        count = tk.Label(top, text="   {} recording{} · {} camera{}".format(
+                             n_rec, "" if n_rec == 1 else "s",
+                             n_cam, "" if n_cam == 1 else "s"),
+                         font=FB, bg=SURF2, fg=SUB, cursor="hand2")
+        count.pack(side="left")
+        if from_script:
+            tk.Label(top, text="   from the script", font=FB, bg=SURF2, fg=SUB
+                     ).pack(side="left")
+        if transcribed:
+            tk.Label(top, text="   transcribed", font=FB, bg=SURF2, fg=SUCCESS
+                     ).pack(side="left")
+        if label and not label.startswith("VO: "):
+            self._btn(top, "RENAME", lambda l=label: self._ep_pool_rename(l),
+                      small=True).pack(side="right")
+
+        def _toggle(_e=None):
+            opened = self.__dict__.setdefault("_ep_open", {})
+            opened[label] = not opened.get(label)
+            self._ep_pool_card_show(card, opened[label])
+        for w in (arrow, title, count):
+            w.bind("<Button-1>", _toggle)
+        card._ep_top, card._ep_top_shows, card._ep_arrow = top, shows, arrow
+
+    @staticmethod
+    def _ep_pool_card_show(card, is_open):
+        """Open or close a card's list of files."""
+        det = card._ep_det
+        if is_open and not det.winfo_manager():
+            det.pack(fill="x", pady=(0, 4))
+        elif not is_open and det.winfo_manager():
+            det.pack_forget()
+        card._ep_arrow.config(text="▼" if is_open else "▶")
+
+    def _ep_pool_row_parts(self, row, options, shared, spans, linked_set):
+        """Everything a file's row shows, worked out: the row is drawn again
+        only when this changes."""
         ep = self._ep
+        rel, label = row["rel"], row["label"]
+        also = tuple(EP.label_of(ep["sources"][n]) or n
+                     for n in shared.get(rel, []) if n != row["group"])
+        start = more = None
+        if also:
+            import engines
+            start = engines.format_start((spans.get(rel) or (0.0,))[0])
+        if label:
+            # The same file under another token as well: one side of a
+            # session in one file while the other side came in parts.
+            held = {EP.label_of(ep["sources"][n]) for n in shared.get(rel, [])} | {label}
+            more = tuple(o for o in options[1:-1] if o not in held) + (self._EP_NEW,)
+        opts = options if label in options or not label \
+            else options[:-1] + [label, options[-1]]
+        return {"label": label, "also": also, "start": start, "more": more,
+                "opts": tuple(opts), "linked_set": linked_set,
+                "dur": self._ep_fmt_dur((ep["media"].get(rel) or {}).get("duration_s"))}
+
+    def _ep_pool_row(self, parent, row, parts):
         rel, kind, label = row["rel"], row["kind"], row["label"]
-        rec = ep["media"].get(rel, {})
+        also, linked_set = parts["also"], parts["linked_set"]
         r = tk.Frame(parent, bg=SURF2)
         r.pack(fill="x", padx=10, pady=1)
         cam = kind == "video"
         tk.Label(r, text="CAM" if cam else "REC", font=("Courier New", 9, "bold"),
                  bg="#2a3d2a" if cam else "#2a2a3d",
                  fg=SUCCESS if cam else "#8888ff", padx=5, pady=2).pack(side="left")
-        tk.Label(r, text="{}   {}".format(os.path.basename(rel),
-                                          self._ep_fmt_dur(rec.get("duration_s"))),
+        tk.Label(r, text="{}   {}".format(os.path.basename(rel), parts["dur"]),
                  font=FB, bg=SURF2, fg=TEXT, anchor="w").pack(side="left", padx=(8, 0))
-        also = [EP.label_of(ep["sources"][n]) or n
-                for n in shared.get(rel, []) if n != row["group"]]
         if also:
-            import engines
-            tk.Label(r, text="also {} · from {}".format(
-                         ", ".join(also), engines.format_start((spans.get(rel) or (0.0,))[0])),
+            tk.Label(r, text="also {} · from {}".format(", ".join(also), parts["start"]),
                      font=FB, bg=SURF2, fg=ACCENT).pack(side="left", padx=(10, 0))
         if linked_set:
             # Assigning one of a numbered set assigns the rest with it.
@@ -660,18 +797,15 @@ class EpisodeWorkflowMixin:
             self._btn(r, "PUT ASIDE", lambda: self._ep_exclude(rel), small=True, width=10
                       ).pack(side="right")
         if label:
-            # The same file under another token as well: one side of a
-            # session in one file while the other side came in parts.
-            held = {EP.label_of(ep["sources"][n]) for n in shared.get(rel, [])} | {label}
-            more = [o for o in options[1:-1] if o not in held] + [self._EP_NEW]
             av = tk.StringVar(value=self._EP_ADD)
-            _FlatDropdown(r, av, [self._EP_ADD] + more, font=FB, width=9
+            _FlatDropdown(r, av, [self._EP_ADD] + list(parts["more"]), font=FB, width=9
                           ).pack(side="right", padx=(0, 8))
             av.trace_add("write", lambda *_a: self._ep_pool_set(row, av.get(), add=True))
         tv = tk.StringVar(value=label or self._EP_NONE)
-        opts = options if label in options or not label else options[:-1] + [label, options[-1]]
-        _FlatDropdown(r, tv, opts, font=FB, width=22).pack(side="right", padx=(0, 8))
+        _FlatDropdown(r, tv, list(parts["opts"]), font=FB, width=22
+                      ).pack(side="right", padx=(0, 8))
         tv.trace_add("write", lambda *_a: self._ep_pool_set(row, tv.get()))
+        return r
 
     def _ep_ask_token(self, title="New token"):
         """A typed token, cleaned to capitals, digits and underscores; ""
@@ -685,6 +819,10 @@ class EpisodeWorkflowMixin:
         ep = self._ep
         if value == self._EP_ADD:
             return
+        # Its dropdown now reads what was picked: the row is drawn again
+        # whatever comes of it, so the dropdown reads what the file has.
+        self.__dict__.setdefault("_ep_stale", set()).add(
+            (row["rel"], row["kind"], row["group"]))
         if value == self._EP_NEW:
             label = self._ep_ask_token()
             if not label:
@@ -723,7 +861,16 @@ class EpisodeWorkflowMixin:
         self._ep_redraw()
 
     def _ep_redraw(self):
-        """Draw the page again where it was scrolled to."""
+        """Bring the page up to date: in place when it is the one on screen
+        (only what changed is drawn), else whole, where it was scrolled to."""
+        sf = getattr(self, "_ep_page", None)
+        try:
+            if sf is not None and sf.winfo_exists() and sf._ep_of is self._ep:
+                self._ep_summary.config(text=self._ep_summary_text())
+                self._ep_fill(sf)
+                return
+        except tk.TclError:
+            pass
         def _at():
             cv = getattr(self, "_ep_canvas", None)
             try:
@@ -742,47 +889,74 @@ class EpisodeWorkflowMixin:
                     pass
             self.after(30, _back)
 
-    def _ep_render_aside(self, parent):
-        ep = self._ep
-        aside = [(r, rec) for r, rec in ep["media"].items() if rec["status"] not in ("source", "mix")]
-        if not aside:
-            return
-        body = self._ep_card(parent, "PUT ASIDE",
-                             "{} files, with the reason; nothing here is deleted".format(len(aside)))
-        order = {"excluded": 0, "pt_copy": 1, "duplicate": 2, "short": 3, "noise": 4}
-        titles = {"excluded": "Put aside by you", "pt_copy": "Pro Tools session audio",
-                  "duplicate": "Copies of a recording already listed",
-                  "short": "Too short to be a recording", "noise": "Library, renders, caches"}
+    _EP_ASIDE_ORDER = {"excluded": 0, "pt_copy": 1, "duplicate": 2, "short": 3, "noise": 4}
+    _EP_ASIDE_TITLES = {"excluded": "Put aside by you", "pt_copy": "Pro Tools session audio",
+                        "duplicate": "Copies of a recording already listed",
+                        "short": "Too short to be a recording",
+                        "noise": "Library, renders, caches"}
+
+    def _ep_render_aside(self, body, aside):
+        """The put-aside card's contents, brought up to date: a group per
+        reason, each staying open or closed as it was left."""
         groups = {}
         for r, rec in aside:
             groups.setdefault(rec["status"], []).append((r, rec))
-        for status in sorted(groups, key=lambda s: order.get(s, 9)):
-            items = sorted(groups[status], key=lambda t: t[0].lower())
-            g = tk.Frame(body, bg=SURF)
-            g.pack(fill="x", pady=(6, 0))
-            hdr = tk.Frame(g, bg=SURF, cursor="hand2")
-            hdr.pack(fill="x")
-            arrow = tk.Label(hdr, text="▶", font=FB, bg=SURF, fg=ACCENT)
-            arrow.pack(side="left", padx=(0, 6))
-            tk.Label(hdr, text="{}  ({})".format(titles.get(status, status), len(items)),
-                     font=FBT, bg=SURF, fg=TEXT).pack(side="left")
-            lst = tk.Frame(g, bg=SURF)
-            shown = [False]
-            def _toggle(_e=None, lst=lst, arrow=arrow, shown=shown, items=items, status=status):
-                if shown[0]:
-                    lst.pack_forget(); arrow.config(text="▶"); shown[0] = False
-                    return
-                if not lst.winfo_children():
-                    for r, rec in items[:300]:
-                        self._ep_aside_line(lst, r, rec, status)
-                    if len(items) > 300:
-                        tk.Label(lst, text="… and {} more".format(len(items) - 300),
-                                 font=FB, bg=SURF, fg=SUB).pack(anchor="w")
-                lst.pack(fill="x", padx=(20, 0)); arrow.config(text="▼"); shown[0] = True
-            for w in (hdr, arrow):
-                w.bind("<Button-1>", _toggle)
-            if status == "excluded":
-                _toggle()
+        order = sorted(groups, key=lambda s: self._EP_ASIDE_ORDER.get(s, 9))
+        made = self._ep_sync(body, [
+            (status, None, lambda p, s=status: self._ep_aside_group(p, s))
+            for status in order])
+        for status in order:
+            g = made[status]
+            g._ep_items = sorted(groups[status], key=lambda t: t[0].lower())
+            g._ep_count.config(text="{}  ({})".format(
+                self._EP_ASIDE_TITLES.get(status, status), len(g._ep_items)))
+            if g._ep_new:
+                g._ep_new = False
+                if status == "excluded":
+                    g._ep_toggle()
+            elif g._ep_built:
+                self._ep_aside_lines(g)
+
+    def _ep_aside_group(self, parent, status):
+        g = tk.Frame(parent, bg=SURF)
+        g.pack(fill="x", pady=(6, 0))
+        hdr = tk.Frame(g, bg=SURF, cursor="hand2")
+        hdr.pack(fill="x")
+        arrow = tk.Label(hdr, text="▶", font=FB, bg=SURF, fg=ACCENT)
+        arrow.pack(side="left", padx=(0, 6))
+        g._ep_count = tk.Label(hdr, text="", font=FBT, bg=SURF, fg=TEXT)
+        g._ep_count.pack(side="left")
+        lst = tk.Frame(g, bg=SURF)
+        g._ep_lst, g._ep_status, g._ep_items = lst, status, []
+        g._ep_new, g._ep_built, g._ep_shown = True, False, False
+
+        def _toggle(_e=None):
+            if g._ep_shown:
+                lst.pack_forget(); arrow.config(text="▶"); g._ep_shown = False
+                return
+            # The lines are made the first time the group is opened.
+            g._ep_built = True
+            self._ep_aside_lines(g)
+            lst.pack(fill="x", padx=(20, 0)); arrow.config(text="▼"); g._ep_shown = True
+        g._ep_toggle = _toggle
+        for w in (hdr, arrow, g._ep_count):
+            w.bind("<Button-1>", _toggle)
+        return g
+
+    def _ep_aside_lines(self, g):
+        items, status = g._ep_items, g._ep_status
+        blocks = [(r, (rec.get("duration_s"), rec.get("reason", "")),
+                   lambda p, r=r, rec=rec: self._ep_aside_line(p, r, rec, status))
+                  for r, rec in items[:300]]
+        if len(items) > 300:
+            n = len(items) - 300
+            blocks.append((("more",), n, lambda p: self._ep_aside_more(p, n)))
+        self._ep_sync(g._ep_lst, blocks)
+
+    def _ep_aside_more(self, parent, n):
+        lbl = tk.Label(parent, text="… and {} more".format(n), font=FB, bg=SURF, fg=SUB)
+        lbl.pack(anchor="w")
+        return lbl
 
     def _ep_aside_line(self, parent, relpath, rec, status):
         r = tk.Frame(parent, bg=SURF)
@@ -798,6 +972,7 @@ class EpisodeWorkflowMixin:
         # may be a real pickup.
         self._btn(r, "ADD TO POOL", lambda p=relpath: self._ep_include(p), small=True
                   ).pack(side="right")
+        return r
 
     # -- edits ------------------------------------------------------------
 
@@ -1087,7 +1262,7 @@ class EpisodeWorkflowMixin:
         mark = getattr(self, "_ep_review_mark", None)
         try:
             if mark is not None and mark.winfo_exists():
-                self._ep_view()
+                self._ep_redraw()
         except tk.TclError:
             pass
 
