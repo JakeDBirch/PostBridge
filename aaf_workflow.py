@@ -659,6 +659,7 @@ class AafWorkflowMixin:
                 arr.config(text="\u25b6")
                 state[0] = False
             else:
+                self._aaf_pool_fill("video")
                 body.pack(fill="x")
                 arr.config(text="\u25bc")
                 state[0] = True
@@ -666,7 +667,10 @@ class AafWorkflowMixin:
         for w in (ph, v_arrow):
             w.bind("<Button-1>", lambda e: _toggle_vpool())
 
-        # Body starts collapsed
+        # Body starts collapsed, and its rows are not made until it is
+        # opened (_aaf_pool_fill): a pool of 800 recordings is 3,000
+        # controls nobody may ever look at, a second of every visit here.
+        self._aaf_pool_shown  = set()
         self._aaf_video_paths = []
         self._aaf_video_rows  = {}   # full path → row Frame (identity, not label text)
         # Pool-scoped tools live inside the drawer so they only show when open
@@ -721,6 +725,7 @@ class AafWorkflowMixin:
                 arr.config(text="\u25b6")
                 state[0] = False
             else:
+                self._aaf_pool_fill("audio")
                 body.pack(fill="x")
                 arr.config(text="\u25bc")
                 state[0] = True
@@ -1166,7 +1171,10 @@ class AafWorkflowMixin:
         the returned label maps back to exactly one path.  With no
         collision the label IS the basename, so behaviour is unchanged
         for the common case."""
-        bn = basename(path)
+        labels = self._aaf_pool_labels(pool)
+        if path in labels:
+            return labels[path]
+        bn = basename(path)                 # a file the pool does not hold
         twins = [p for p in pool if basename(p) == bn]
         if len(twins) <= 1:
             return bn
@@ -1180,6 +1188,42 @@ class AafWorkflowMixin:
             # given pool ordering).
             return "{}  ·  {} ({})".format(bn, parent, twins.index(path) + 1)
         return "{}  ·  {}".format(bn, parent)
+
+    def _aaf_pool_labels(self, pool):
+        """{path: label} for every file in *pool*, worked out once per pool.
+
+        A label is only unique against the whole pool, and working one out
+        reads every other file's name.  Done per file that was the pool
+        squared: with 800 recordings in it, over a million filename splits
+        and three seconds, on every refresh of the source rows -- which
+        follows nearly every click on this screen."""
+        snap = tuple(pool)
+        cache = self.__dict__.setdefault("_aaf_label_cache", {})
+        labels = cache.get(snap)
+        if labels is not None:
+            return labels
+        by_name = {}
+        for p in snap:
+            by_name.setdefault(basename(p), []).append(p)
+        folder = lambda p: os.path.basename(os.path.dirname(p)) or os.path.dirname(p)
+        labels = {}
+        for bn, twins in by_name.items():
+            if len(twins) == 1:
+                labels[twins[0]] = bn
+                continue
+            shared = {}
+            for p in twins:
+                shared[folder(p)] = shared.get(folder(p), 0) + 1
+            for i, p in enumerate(twins):
+                if p in labels:
+                    continue                # listed twice: its first place
+                labels[p] = ("{}  ·  {} ({})".format(bn, folder(p), i + 1)
+                             if shared[folder(p)] > 1
+                             else "{}  ·  {}".format(bn, folder(p)))
+        if len(cache) > 8:
+            cache.clear()
+        cache[snap] = labels
+        return labels
 
     def _aaf_vid_label(self, path):
         """Collision-free display label for a video-pool path (see _aaf_pool_label)."""
@@ -4645,6 +4689,28 @@ class AafWorkflowMixin:
             _mv = getattr(self, "_aaf_mix_var", None)
             if _mv is not None and not _mv.get():
                 _mv.set(path)
+        if "audio" in getattr(self, "_aaf_pool_shown", ()):
+            self._aaf_audio_row(path)
+        if not _batch:
+            n = len(self._aaf_audio_paths)
+            self._aaf_audio_count_lbl.config(
+                text="{} file{}".format(n, "s" if n != 1 else ""))
+
+    def _aaf_pool_fill(self, kind):
+        """Make the rows of a pool's list, the first time it is opened.
+        From then on a file added to the pool gets its row as it arrives."""
+        shown = self.__dict__.setdefault("_aaf_pool_shown", set())
+        if kind in shown:
+            return
+        shown.add(kind)
+        if kind == "video":
+            for p in self._aaf_video_paths:
+                self._aaf_video_row(p)
+        else:
+            for p in self._aaf_audio_paths:
+                self._aaf_audio_row(p)
+
+    def _aaf_audio_row(self, path):
         row = tk.Frame(self._aaf_audio_file_list, bg=SURF2,
                        highlightbackground=BORDER, highlightthickness=1)
         row.pack(fill="x", pady=1)
@@ -4663,10 +4729,6 @@ class AafWorkflowMixin:
         if not hasattr(self, "_aaf_audio_rows"):
             self._aaf_audio_rows = {}
         self._aaf_audio_rows[path] = row
-        if not _batch:
-            n = len(self._aaf_audio_paths)
-            self._aaf_audio_count_lbl.config(
-                text="{} file{}".format(n, "s" if n != 1 else ""))
 
     def _aaf_remove_audio(self, path, row):
         if path in self._aaf_audio_paths:
@@ -4894,6 +4956,16 @@ class AafWorkflowMixin:
         if path in self._aaf_video_paths: return
         if not is_video(path): return
         self._aaf_video_paths.append(path)
+        if "video" in getattr(self, "_aaf_pool_shown", ()):
+            self._aaf_video_row(path)
+        if not _batch:
+            n = len(self._aaf_video_paths)
+            self._aaf_count_lbl.config(text="{} file{}".format(n, "s" if n != 1 else ""))
+            if hasattr(self, "_aaf_assign_frame"):
+                self._rebuild_aaf_source_rows()
+            self._aaf_schedule_detect_fps()
+
+    def _aaf_video_row(self, path):
         row = tk.Frame(self._aaf_file_list, bg=SURF2,
                        highlightbackground=BORDER, highlightthickness=1)
         row.pack(fill="x", pady=1)
@@ -4910,12 +4982,6 @@ class AafWorkflowMixin:
         if not hasattr(self, "_aaf_video_rows"):
             self._aaf_video_rows = {}
         self._aaf_video_rows[path] = row
-        if not _batch:
-            n = len(self._aaf_video_paths)
-            self._aaf_count_lbl.config(text="{} file{}".format(n, "s" if n != 1 else ""))
-            if hasattr(self, "_aaf_assign_frame"):
-                self._rebuild_aaf_source_rows()
-            self._aaf_schedule_detect_fps()
 
     def _aaf_remove_video(self, path, row):
         if path in self._aaf_video_paths:

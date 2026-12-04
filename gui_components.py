@@ -1224,10 +1224,19 @@ class MediaPool(tk.Frame):
                 self._col_hdr_widths = _new_widths
                 self._rebuild_col_hdr()
 
-        for r in self._rows:
-            r["row"].pack_forget()
-        for r in self._display_rows():
-            r["row"].pack(fill="x", pady=1)
+        # Only when the order on screen is not already the one wanted: this
+        # runs after every assignment, and taking every row off and putting
+        # it back made each one wait on a list that had not changed.
+        want = [r["row"] for r in self._display_rows()]
+        try:
+            there = want[0].master.pack_slaves() if want else None
+        except tk.TclError:
+            there = None
+        if there != want:
+            for r in self._rows:
+                r["row"].pack_forget()
+            for row in want:
+                row.pack(fill="x", pady=1)
         if self._video_off:
             self._refresh_count()
 
