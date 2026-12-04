@@ -5849,12 +5849,33 @@ class AafWorkflowMixin:
                 continue
             if _same_file(ap, aaf_media):
                 continue
-            print("WARNING  {}: reference audio is {!r} but the AAF measures "
-                  "src_in against {!r}.  Unless those two files share a start "
-                  "point, the sync offset is in the wrong origin and every "
-                  "video in-point is off by the distance between them."
-                  .format(base, os.path.basename(ap),
-                          os.path.basename(aaf_media)))
+            # Different files, but often the same recording from the same
+            # first sample (Pro Tools' mono copy of a stereo original).
+            # Measure it rather than warn on every such session.
+            try:
+                _gap = engines.measure_start_gap(ap, aaf_media)
+            except Exception:
+                _gap = None
+            if _gap is not None and abs(_gap) < 0.002:
+                print("{}: reference audio {!r} and the AAF's {!r} are the "
+                      "same recording from the same start (measured)."
+                      .format(base, os.path.basename(ap),
+                              os.path.basename(aaf_media)))
+            elif _gap is not None:
+                print("WARNING  {}: reference audio {!r} starts {:+.3f} s from "
+                      "the AAF's {!r}, which src_in is measured against.  The "
+                      "sync offset is in the wrong origin: every video "
+                      "in-point for this source is off by that much."
+                      .format(base, os.path.basename(ap), _gap,
+                              os.path.basename(aaf_media)))
+            else:
+                print("WARNING  {}: reference audio is {!r} but the AAF "
+                      "measures src_in against {!r}, and the two could not "
+                      "be matched.  Unless they share a start point, the "
+                      "sync offset is in the wrong origin and every video "
+                      "in-point is off by the distance between them."
+                      .format(base, os.path.basename(ap),
+                              os.path.basename(aaf_media)))
 
         self._aaf_build_progress(10, "Processing clips\u2026")
 

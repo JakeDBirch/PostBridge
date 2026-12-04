@@ -5292,6 +5292,72 @@ def write_build_diagnostic(clips_with_media, seq_fps, seq_w, seq_h, seq_sr,
     return out_path
 
 
+def measure_start_gap(ref_path, aaf_path, win_s=60.0, sr=8000):
+    """How far apart two recordings of the same session start, in seconds.
+
+    The AAF counts a clip's source in-point from the start of ITS file
+    (``aaf_path``); picture is synced against ``ref_path``.  When the two are
+    the same recording from the same first sample -- Pro Tools' mono copy of
+    a stereo original, say -- the gap is 0 and the sync offset holds for the
+    edit.  Positive: the same sound sits LATER in ``ref_path``.
+
+    Cross-correlates one ``win_s`` window a tenth of the way in and another
+    past the middle.  Returns the gap when both lock and agree within 2 ms,
+    else None: not the same recording, further apart than a window, or
+    unreadable."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    try:
+        dur = min(get_media_duration(ref_path) or 0.0,
+                  get_media_duration(aaf_path) or 0.0)
+    except Exception:
+        return None
+    if dur < 4.0:
+        return None
+    win = min(win_s, dur / 2.0)
+
+    def _load(path, t0):
+        try:
+            cmd = _ffmpeg_cmd() + ["-v", "quiet",
+                                   "-ss", "{:.6f}".format(t0),
+                                   "-t",  "{:.6f}".format(win),
+                                   "-i", path, "-vn", "-ac", "1",
+                                   "-ar", str(sr), "-f", "f32le", "-"]
+            r = _run(cmd, capture_output=True, timeout=120)
+            if r.returncode != 0 or not r.stdout:
+                return None
+            return np.frombuffer(r.stdout, dtype=np.float32).copy()
+        except Exception:
+            return None
+
+    gaps = []
+    for t0 in (dur * 0.1, min(dur * 0.6, dur - win)):
+        a = _load(aaf_path, t0)
+        b = _load(ref_path, t0)
+        if a is None or b is None:
+            return None
+        n = min(len(a), len(b))
+        if n < sr:
+            return None
+        a = a[:n] - a[:n].mean()
+        b = b[:n] - b[:n].mean()
+        den = float(np.linalg.norm(a) * np.linalg.norm(b))
+        if den <= 0:
+            return None
+        size = 1 << (2 * n - 1).bit_length()
+        c = np.fft.irfft(np.fft.rfft(b, size) * np.conj(np.fft.rfft(a, size)),
+                         size)
+        k = int(np.argmax(np.abs(c)))
+        if abs(c[k]) / den < 0.3:
+            return None
+        gaps.append((k if k < size // 2 else k - size) / float(sr))
+    if abs(gaps[0] - gaps[1]) > 0.002:
+        return None
+    return (gaps[0] + gaps[1]) / 2.0
+
+
 def measure_mix_lag(clips_with_media, mix_path, max_clips=6, pad_s=1.0,
                     sr=8000, env_hz=1000, min_dur_s=6.0):
     """Where the stereo mix sits against the AAF's session clock, in seconds.
