@@ -18,6 +18,7 @@ Pre-built app bundles are produced manually via [GitHub Actions](https://github.
    - **Build PostBridge — macOS (Apple Silicon)** → macOS M1/M2/M3, ~1.2 GB
 2. Click **Run workflow** → wait for the green check
 3. Open the completed run and download the artifact from the **Artifacts** section
+   - **macOS:** take **PostBridge-mac-arm64-dmg-…**, open the `.dmg` inside and drag **PostBridge** onto **Applications**. (The other artifact is the same app as a bare zipped `.app`.)
 
 No Python installation required — everything is bundled. Each workflow ships its build only; nothing else runs in parallel.
 
@@ -34,6 +35,8 @@ No Python installation required — everything is bundled. Each workflow ships i
 The GPU build is a drop-in replacement — same data files, same session JSONs, same UI. The only difference is what hardware it uses for inference. PostBridge auto-detects CUDA at startup; if torch fails to load, it silently falls back to CPU.
 
 > **macOS first launch:** Right-click the app → **Open** → click **Open** in the dialog. This bypasses Gatekeeper for unsigned apps and only needs to be done once.
+
+> **Shortcuts on macOS:** this guide writes shortcuts the Windows way. On a Mac, **Ctrl** is **Command (⌘)** and **Alt** is **Option (⌥)** — Ctrl+S is ⌘S, Alt+A is ⌥A — and a right-click is a two-finger click or Control-click. The app itself shows the Mac keys.
 
 ---
 

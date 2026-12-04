@@ -10,7 +10,10 @@ same opened up; an edge drags into the dimmed audio, and double-clicking
 a cut's brings it back.  The ruler and timecode read the finished cut's
 time either way (_to_cut / _to_open).
 
-Ctrl+F shows the pull at the insertion point against its whole
+Ctrl+F searches the script (find_text): a field over the text, every hit
+tinted, Enter to walk them with the insertion point.
+
+Ctrl+Shift+F shows the pull at the insertion point against its whole
 recording -- the waveform editor (match_review.MatchReviewDialog), built
 into this window -- for hunting a line far from where it was pulled, or
 in another recording.  Edits there save as they are made, through the
@@ -112,6 +115,7 @@ from tkinter import messagebox
 import numpy as np
 
 import engines
+import keys
 import match_review
 import monolog
 import playback
@@ -136,7 +140,8 @@ LOAD_WORKERS = 3
 MIN_SEG_S   = 0.04    # shortest segment a trim or cut may leave
 DRAG_PX     = 4       # movement before a press on a pull becomes a drag
 CUT_OUT_S   = 0.5     # C takes this much out from the insertion point
-ALT_MASK    = 0x20000  # Tk's Alt bit on Windows
+ALT_MASK    = keys.ALT_MASK  # Alt (Mac: Option)
+MOD_MASK    = keys.MOD_MASK  # Ctrl (Mac: Command)
 CUT_SHOW_S  = 1.0     # tape taken out at a joint before it gets a badge
 WORD_HOLD_S = 0.3     # a script word stays lit this far into the pause after it
 SCRIPT_HOLD_S = 4.0   # the script stops following this long after you scroll it
@@ -183,6 +188,9 @@ _C_NOTE     = match_review.MARK_NOTE
 _C_STRUCK   = "#8a8a8a"   # script wording that wasn't said
 _C_SAID     = "#e8c98a"   # words said that aren't in the script
 _C_TXSEL    = "#35597a"   # highlighted words
+_C_FIND     = "#6b5a1e"   # every place the script search found
+_C_FIND_CUR = "#d9a520"   # the one it is on
+FIND_MAX    = 2000        # matches shown; past this, type more
 _C_SNAP_TICK = "#556070"  # where an edge will snap, as in the waveform editor
 _C_SNAPPED  = "#ffaa00"   # an edge that has snapped
 _C_FADE     = "#c9ced6"   # a fade's line on the track; its own, brighter
@@ -252,6 +260,7 @@ class _KeyButton(object):
     def __init__(self, parent, text, key, command, toggle=False):
         self.toggle = toggle
         self.on = False
+        key = keys.kbd(key)
         self.frame = tk.Frame(parent, bg=BORDER, padx=1, pady=1, cursor="hand2")
         self.lbl = tk.Label(self.frame, text=text, font=(FB[0], 10), bg=SURF3,
                             fg=TEXT, padx=7, pady=2)
@@ -1116,6 +1125,12 @@ class AssemblyWindow(object):
 
         # Script pane
         script = tk.Frame(self._top, bg=BG)
+        self._script_frame = script
+        self._find_bar = None            # the search field, while it is open
+        self._find_hits = []             # [(start, end)] in the text
+        self._find_at = -1               # the hit it is on
+        self._find_placed = False        # the insertion point is on that hit
+        self._find_more = False          # more hits than FIND_MAX
         sb = tk.Scrollbar(script, orient="vertical")
         sb.pack(side="right", fill="y")
         self.text = tk.Text(script, bg=BG, fg=TEXT, font=(FB[0], 12),
@@ -1140,17 +1155,23 @@ class AssemblyWindow(object):
         self.text.tag_config("txsaid", foreground=_C_SAID)
         self.text.tag_config("txsel", background=_C_TXSEL)
         self.text.tag_config("word", background=ACCENT, foreground=TEXT)
+        self.text.tag_config("find", background=_C_FIND)
+        self.text.tag_config("findcur", background=_C_FIND_CUR,
+                             foreground="#101010")
         self.text.tag_raise("cur")
         self.text.tag_raise("txsel")
+        self.text.tag_raise("find")
+        self.text.tag_raise("findcur")
         self.text.tag_raise("word")
         self.text.bind("<Button-1>", self._on_text_press)
         self.text.bind("<B1-Motion>", self._on_text_drag)
         self.text.bind("<ButtonRelease-1>", self._on_text_release)
         self.text.bind("<Double-Button-1>", self._on_text_double)
         self.text.bind("<Triple-Button-1>", self._on_text_triple)
-        self.text.bind("<Button-3>", self._on_text_menu)
+        keys.bind_menu(self.text, self._on_text_menu)
         # Tk's own auto-scan would run the native selection over ours.
-        for seq in ("<B1-Leave>", "<B1-Enter>", "<Control-Button-1>"):
+        for seq in ("<B1-Leave>", "<B1-Enter>",
+                    keys.seq("<Control-Button-1>")):
             self.text.bind(seq, lambda e: "break")
         self._top.add(script, minsize=200, stretch="always")
 
@@ -1214,7 +1235,7 @@ class AssemblyWindow(object):
         self.cv.bind("<ButtonRelease-1>", self._on_track_release)
         self.cv.bind("<Motion>", self._on_motion)
         self.cv.bind("<Double-Button-1>", self._on_track_double)
-        self.cv.bind("<Button-3>", self._on_track_menu)
+        keys.bind_menu(self.cv, self._on_track_menu)
         self.cv.bind("<MouseWheel>", self._on_wheel)
         self.ov.bind("<Button-1>", self._on_overview)
         self.ov.bind("<B1-Motion>", self._on_overview)
@@ -1224,15 +1245,15 @@ class AssemblyWindow(object):
         self.win.bind("<Key>", self._on_key)
         # Pro Tools' Zoom to Session.
         for seq in ("<Alt-a>", "<Alt-A>"):
-            self.win.bind(seq, lambda e: (self.fit(), "break")[1])
+            self.win.bind(keys.seq(seq), lambda e: (self.fit(), "break")[1])
         # The script keeping up with the words: Alt+F, beside Shift+F for
         # the track keeping up with the playhead.
         for seq in ("<Alt-f>", "<Alt-F>"):
-            self.win.bind(seq, lambda e: (self.toggle_script_follow(),
+            self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_follow(),
                                           "break")[1])
         # The script as written, or set against what was said.
         for seq in ("<Alt-s>", "<Alt-S>"):
-            self.win.bind(seq, lambda e: (self.toggle_script_only(),
+            self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_only(),
                                           "break")[1])
 
     # What the script's colours and styles mean: (sample, its look, meaning).
@@ -1438,7 +1459,8 @@ class AssemblyWindow(object):
         key(p, "Redo", "Ctrl+Shift+Z", self.app._s4_redo)
         self.view_key = key(p, "Show surrounding audio", "Enter",
                             self.toggle_view, toggle=True)
-        key(p, "Find in recording", "Ctrl+F", self.find_in_recording)
+        key(p, "Find in script", "Ctrl+F", self.find_text)
+        key(p, "Find in recording", "Ctrl+Shift+F", self.find_in_recording)
         gap = tk.Frame(p, bg=SURF)
         tk.Label(gap, text="Default gap", font=(FB[0], 10), bg=SURF,
                  fg=TEXT).pack(side="left", padx=(0, 4))
@@ -1522,7 +1544,7 @@ class AssemblyWindow(object):
 
         p = self._panel("MOUSE  ·  SPEAKERS")
         p.add(tk.Label(p, font=(FB[0], 10), bg=SURF, fg=TEXT, justify="left",
-                       anchor="w", text=(
+                       anchor="w", text=keys.kbd(
             "Top half of a region: select (click = insertion point, drag = "
             "highlight).  Bottom half: grab (click = region, drag = move, "
             "double-click = show the surrounding audio).  Edge: trim, into "
@@ -2388,6 +2410,8 @@ class AssemblyWindow(object):
         self._highlight_script(self._order_at(self.playhead), see=False)
         self._sel_marked = None
         self._mark_selected_in_script()
+        if self._find_bar is not None:
+            self._find_run(keep=True)    # the text under the search changed
         return True
 
     def _insert_rows(self, rows):
@@ -2490,6 +2514,175 @@ class AssemblyWindow(object):
 
     def _tx_clear(self):
         self._tx_anchor = self._tx_head = self._tx_range = None
+
+    # ── Find in the script (Ctrl+F) ──────────────────────────────────────
+    def find_text(self):
+        """Ctrl+F: a search field over the script.  Every place the words
+        are found is tinted as you type; Enter goes to the next one and
+        puts the insertion point on it, Shift+Enter to the one before, Esc
+        closes the field."""
+        if self._find_bar is not None:
+            e = self._find_bar["entry"]
+            e.focus_set()
+            e.select_range(0, "end")
+            return
+        self._end_rename(commit=True)
+        bar = tk.Frame(self._script_frame, bg=SURF2)
+        slaves = self._script_frame.pack_slaves()
+        bar.pack(side="top", fill="x", before=slaves[0])
+        tk.Label(bar, text="Find", font=(FB[0], 10), bg=SURF2, fg=SUB,
+                 padx=8).pack(side="left")
+        var = tk.StringVar()
+        entry = tk.Entry(bar, textvariable=var, font=(FB[0], 11), bg=BG,
+                         fg=TEXT, insertbackground=TEXT, relief="flat",
+                         highlightthickness=1, highlightbackground=BORDER,
+                         highlightcolor=ACCENT)
+        entry.pack(side="left", fill="x", expand=True, pady=4)
+        count = tk.Label(bar, text="", font=(FB[0], 10), bg=SURF2, fg=SUB,
+                         padx=8)
+        count.pack(side="left")
+        for sym, fn in (("◂", lambda: self.find_step(-1)),
+                        ("▸", lambda: self.find_step(1)),
+                        ("✕", self.close_find)):
+            b = tk.Label(bar, text=sym, font=(FB[0], 11), bg=SURF3, fg=TEXT,
+                         padx=7, pady=1, cursor="hand2")
+            b.pack(side="left", padx=(0, 4))
+            b.bind("<Button-1>", lambda e, f=fn: f())
+        self._find_bar = {"frame": bar, "entry": entry, "var": var,
+                          "count": count}
+
+        def step(d):
+            self.find_step(d)
+            return "break"
+
+        def again(_e):
+            entry.select_range(0, "end")
+            return "break"
+        entry.bind("<Return>", lambda e: step(1))
+        entry.bind("<KP_Enter>", lambda e: step(1))
+        entry.bind("<Shift-Return>", lambda e: step(-1))
+        entry.bind("<Shift-KP_Enter>", lambda e: step(-1))
+        entry.bind("<Down>", lambda e: step(1))
+        entry.bind("<Up>", lambda e: step(-1))
+        entry.bind("<Escape>", lambda e: (self.close_find(), "break")[1])
+        for q in ("<Control-f>", "<Control-F>"):
+            entry.bind(keys.seq(q), again)
+        var.trace_add("write", lambda *_a: self._find_run())
+        entry.focus_set()
+
+    def close_find(self):
+        bar, self._find_bar = self._find_bar, None
+        if bar is None:
+            return
+        self._find_hits, self._find_at = [], -1
+        for tag in ("find", "findcur"):
+            self.text.tag_remove(tag, "1.0", "end")
+        bar["frame"].destroy()
+        (self.src._cv if self.view == "source" and self.src is not None
+         else self.cv).focus_set()
+
+    @staticmethod
+    def _find_pattern(query):
+        """The words typed, as a pattern: any run of spaces or line ends
+        between them, and a straight quote for a curly one."""
+        out = []
+        for part in query.split():
+            p = ""
+            for ch in part:
+                if ch in "'’‘":
+                    p += "['’‘]"
+                elif ch in '"“”':
+                    p += '["“”]'
+                elif ch.isalnum():
+                    p += ch
+                else:
+                    p += "\\" + ch if ord(ch) < 128 else ch
+            out.append(p)
+        return r"\s+".join(out)
+
+    def _find_run(self, keep=False):
+        """Tint every place the field's words are in the script.  `keep`:
+        the text was redrawn under the search; stay on the hit it was on."""
+        bar = self._find_bar
+        if bar is None:
+            return
+        t = self.text
+        was = self._find_at if keep else -1
+        for tag in ("find", "findcur"):
+            t.tag_remove(tag, "1.0", "end")
+        self._find_hits, self._find_at = [], -1
+        if not keep:
+            self._find_placed = False
+        pat = self._find_pattern(bar["var"].get())
+        if not pat:
+            bar["count"].config(text="", fg=SUB)
+            return
+        n = tk.IntVar(master=t)
+        at, more = "1.0", False
+        while True:
+            try:
+                at = t.search(pat, at, stopindex="end", nocase=True,
+                              regexp=True, count=n)
+            except tk.TclError:
+                at = ""
+            if not at or n.get() <= 0:
+                break
+            if len(self._find_hits) >= FIND_MAX:
+                more = True
+                break
+            end = "{}+{}c".format(at, n.get())
+            self._find_hits.append((at, t.index(end)))
+            t.tag_add("find", at, end)
+            at = end
+        self._find_more = more
+        if not self._find_hits:
+            bar["count"].config(text="Not found", fg=ERR)
+            return
+        if 0 <= was < len(self._find_hits):
+            first = was
+        else:
+            # The first one on show, or the next one down from there.
+            top = t.index("@0,0")
+            first = next((i for i, (a, _b) in enumerate(self._find_hits)
+                          if t.compare(a, ">=", top)), 0)
+        self._find_show(first, see=not keep)
+
+    def _find_show(self, i, see=True):
+        t = self.text
+        self._find_at = i
+        a, b = self._find_hits[i]
+        t.tag_remove("findcur", "1.0", "end")
+        t.tag_add("findcur", a, b)
+        if see:
+            self._script_touched()       # hold the follow off: this is ours
+            t.see(a)
+        self._find_bar["count"].config(fg=SUB, text="{} of {}{}".format(
+            i + 1, len(self._find_hits), "+" if self._find_more else ""))
+
+    def find_step(self, d):
+        """Enter in the field: put the insertion point on the hit shown;
+        again, on to the next (d = 1) or the one before (-1), round the
+        ends."""
+        if self._find_bar is None or not self._find_hits:
+            return
+        i = self._find_at
+        if self._find_placed or d < 0:
+            i = (i + d) % len(self._find_hits)
+        self._find_show(i)
+        self._find_placed = True
+        hit = self._tx_at(self._find_hits[i][0])
+        if hit is None:
+            return                       # a part's title: only shown
+        if hit[1] is not None and not hit[2]:
+            self._tx_place(hit[0], hit[1])
+            return
+        # A speaker's name, or a pull with no word timings: the pull.
+        c = self._clip(hit[0])
+        if c is not None:
+            self._range = None
+            self._tx_clear()
+            self.select(c.order)
+            self.seek(c.start, center=True)
 
     def _tx_selected(self):
         """[(order, clip or None, line, first word, last word)] for the
@@ -2618,8 +2811,12 @@ class AssemblyWindow(object):
 
     def _tx_hit(self, x, y):
         """(order, word, on its #number) under the mouse, or None off any pull."""
+        return self._tx_at(self.text.index("@{},{}".format(x, y)))
+
+    def _tx_at(self, idx):
+        """(order, word, on its #number) at a text index, or None off any
+        pull."""
         t = self.text
-        idx = t.index("@{},{}".format(x, y))
         tags = t.tag_names(idx)
         o = next((int(g[1:]) for g in tags if g[0] == "o" and g[1:].isdigit()), None)
         if o is None:
@@ -2827,7 +3024,7 @@ class AssemblyWindow(object):
         m.add_command(label="SFX (X)", command=lambda: self.drop_marker("sfx"))
         m.add_command(label="Note (N)", command=lambda: self.drop_marker("note"))
         m.add_separator()
-        m.add_command(label="Copy (Ctrl+C)", command=self.copy_words, state=on(has))
+        m.add_command(label=keys.kbd("Copy (Ctrl+C)"), command=self.copy_words, state=on(has))
         m.add_command(label="Source view (Enter)", command=self.open_selected)
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -4104,7 +4301,7 @@ class AssemblyWindow(object):
             self.status.config(fg=SUB, text="   ·   ".join((
                 m["label"], kind, _fmt_tc(m["t"]),
                 "on " + (c.label if c else "?"),
-                "drag to move, double-click to name, Ctrl+click or Delete to remove")))
+                keys.kbd("drag to move, double-click to name, Ctrl+click or Delete to remove"))))
             return
         c = self._clip(self.sel_order) or self._clip(self._order_at(self.playhead))
         if c is None:
@@ -4325,7 +4522,7 @@ class AssemblyWindow(object):
         if kind == "marker":
             self._range = None
             self.select_marker((c["order"], c["index"]))
-            if e.state & 0x0004:             # Ctrl+click deletes it
+            if e.state & MOD_MASK:           # Ctrl+click deletes it
                 self.delete_marker()
                 return
             self._drag = {"mode": "marker", "x0": e.x, "t0": c["t"],
@@ -4484,7 +4681,7 @@ class AssemblyWindow(object):
                 self._vzoom(d, e, d["t"], self._x(d["t"]))
                 return
             o, a, _b = self._range
-            free = bool(e.state & 0x0004)
+            free = bool(e.state & MOD_MASK)
             b = min(max(self._t(e.x), 0.0), self.total_s)
             if abs(self._x(b) - self._x(a)) >= DRAG_PX and not d["placed"]:
                 d["placed"] = True           # a drag, not a click: snap its start
@@ -4493,7 +4690,7 @@ class AssemblyWindow(object):
             self.redraw()
             self._status_range()
             return
-        d["free"] = bool(e.state & 0x0004)
+        d["free"] = bool(e.state & MOD_MASK)
         dx = e.x - d["x0"]
         if not d["moved"]:
             if abs(dx) < DRAG_PX:
@@ -4957,7 +5154,7 @@ class AssemblyWindow(object):
                                    cr.label if cr else "",
                                    secs_tc(d["value"][orr][kr][0]),
                                    d.get("dt", 0.0),
-                                   "   ·   snapped  (Ctrl places it freely)"
+                                   keys.kbd("   ·   snapped  (Ctrl places it freely)")
                                    if d.get("snapped") else ""))
             return
         if d["mode"] == "gap":
@@ -4973,7 +5170,7 @@ class AssemblyWindow(object):
             secs_tc(seg[i]), seg[i] - seg0[i],
             "   ·   silence {:.3f}s, nothing after it moves".format(
                 self._held_silence(d)) if d.get("hold") is not None else "",
-            "   ·   snapped  (Ctrl places it freely)" if d.get("snapped") else ""))
+            keys.kbd("   ·   snapped  (Ctrl places it freely)") if d.get("snapped") else ""))
 
     def _status_range(self):
         o, a, b = self._range
@@ -5355,9 +5552,9 @@ class AssemblyWindow(object):
         self.toggle_excised()
 
     def find_in_recording(self):
-        """Ctrl+F: the recording behind the pull at the insertion point,
-        whole -- to hunt a line far from where it was pulled, or in another
-        recording ("all pulls").  Ctrl+F again comes back to the track."""
+        """Ctrl+Shift+F: the recording behind the pull at the insertion
+        point, whole -- to hunt a line far from where it was pulled, or in
+        another recording ("all pulls").  Again comes back to the track."""
         if self.view == "source":
             self._leave_source()
             return
@@ -5884,10 +6081,11 @@ class AssemblyWindow(object):
             self._src_frame.pack(fill="both", expand=True, before=self._foot)
             self.src._cv.focus_set()
             c = self._clip(self._src_order)
-            self.status.config(fg=SUB, text="RECORDING   {}   ·   the whole "
-                               "recording, the pull's edit points on it   ·   "
-                               "Ctrl+F or Enter back to the track".format(
-                                   c.label if c else ""))
+            self.status.config(fg=SUB, text=keys.kbd(
+                "RECORDING   {}   ·   the whole "
+                "recording, the pull's edit points on it   ·   "
+                "Ctrl+Shift+F or Enter back to the track").format(
+                    c.label if c else ""))
         else:
             self._src_frame.pack_forget()
             self._track_frame.pack(fill="both", expand=True, before=self._foot)
@@ -5994,7 +6192,7 @@ class AssemblyWindow(object):
 
     def _on_wheel(self, e):
         notches = e.delta / 120.0
-        if e.state & 0x0004:                       # Ctrl: zoom at the mouse
+        if e.state & MOD_MASK:                     # Ctrl: zoom at the mouse
             t = self._t(e.x)
             self.pps = min(max(self.pps * (1.25 ** notches), self._min_pps()), MAX_PPS)
             self.view0 = t - e.x / self.pps
@@ -6299,7 +6497,7 @@ class AssemblyWindow(object):
 
     # ── Keys ─────────────────────────────────────────────────────────────
     def _on_key(self, e):
-        if e.state & 0x0004 and e.keysym in ("q", "Q"):
+        if e.state & MOD_MASK and e.keysym in ("q", "Q"):
             # Quit the app, even from a text field.  This handler ends
             # every key here, so the app-wide Ctrl+Q never sees it.
             return self.app._quit_key()
@@ -6310,8 +6508,16 @@ class AssemblyWindow(object):
             # is then only its name).  Never a shortcut.
             return "break"
         k = e.keysym
-        ctrl = bool(e.state & 0x0004)
+        ctrl = bool(e.state & MOD_MASK)       # Command on a Mac
         shift = bool(e.state & 0x0001)
+        if keys.IS_MAC and e.state & ALT_MASK:
+            # Option changes the character a key types (Option+A is å), so
+            # the <Option-a> bindings may not see these.
+            fn = {"a": self.fit, "f": self.toggle_script_follow,
+                  "s": self.toggle_script_only}.get(keys.option_letter(e))
+            if fn is not None:
+                fn()
+                return "break"
         if len(k) == 1 and k.isalpha():
             # Caps Lock doesn't count: a letter is a capital only with Shift.
             k = k.upper() if shift else k.lower()
@@ -6339,8 +6545,10 @@ class AssemblyWindow(object):
             self.toggle_snap()               # Shift+G; plain G fades out
         elif k in ("Return", "KP_Enter"):
             self.toggle_view()
-        elif ctrl and k.lower() == "f":
-            self.find_in_recording()
+        elif ctrl and k == "F":
+            self.find_in_recording()         # Ctrl+Shift+F
+        elif ctrl and k == "f":
+            self.find_text()
         elif k == "F" and not ctrl:
             self.toggle_follow()             # Shift+F; the script's is Alt+F
         elif k == "N" and not ctrl:

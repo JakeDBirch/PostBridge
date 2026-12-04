@@ -15,6 +15,7 @@ import bisect
 import hashlib
 import logging
 import os
+import keys
 from utils import app_state_dir as _app_state_dir
 import tempfile
 import tkinter as tk
@@ -539,7 +540,7 @@ class MatchReviewDialog:
         self._cv.bind("<Configure>",       self._on_resize)
         self._cv.bind("<Motion>",          self._on_hover)
         self._cv.bind("<Double-Button-1>", self._on_double)
-        self._cv.bind("<Button-3>",        self._on_mark_menu)
+        keys.bind_menu(self._cv, self._on_mark_menu)
 
         # ── Word timeline — words positioned by timestamp below waveform ────────
         wf = tk.Frame(win, bg=SURF,
@@ -1611,7 +1612,7 @@ class MatchReviewDialog:
         self._end_mark_rename(commit=True)
         _mi = self._mark_hit(event.x, event.y)
         if _mi is not None:
-            if event.state & 0x0004:
+            if event.state & keys.MOD_MASK:
                 self._drag = None
                 self.delete_mark(_mi)
                 return
@@ -1907,7 +1908,7 @@ class MatchReviewDialog:
             self._last_drag_x = event.x
             t = max(0.0, self._px_to_t(event.x))
             # Ctrl places it freely; otherwise it snaps like an edge.
-            d["t"] = t if event.state & 0x0004 else self._snap(t)
+            d["t"] = t if event.state & keys.MOD_MASK else self._snap(t)
             self._draw()
             return
         # Promote (blue-segment) slip_pending → slip only once the mouse

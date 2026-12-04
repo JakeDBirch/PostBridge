@@ -14,7 +14,7 @@ git clone https://github.com/JakeDBirch/PostBridge.git
 cd PostBridge
 ```
 
-Python 3.12 is what CI uses (`macos-14` runner) — match it. The build needs
+Python 3.12 is what CI uses (`macos-15` runner) — match it. The build needs
 **tkinter**, which the python.org installer bundles but bare Homebrew Python
 does not:
 
@@ -51,7 +51,20 @@ never looked for — every sync then failed with "This file has no audio track".
 
 The build is Apple Silicon only; it will not launch on an Intel Mac.
 
-To ship it:
+To ship it, make the installer — a disk image with the app beside a shortcut
+to `/Applications` (plain `hdiutil`, nothing to install):
+
+```bash
+macos/make_dmg.sh dist/PostBridge.app PostBridge-mac.dmg
+```
+
+The script copies the app as built and never re-signs it. With
+`PB_CODESIGN_IDENTITY` set it signs the image itself. CI then notarizes and
+staples the image (after the app, which is stapled first), mounts it, and
+self-tests the app dragged out of it. *Untested on a real Mac / runner as of
+writing — written from the docs, like §4.*
+
+Or zip the bare app:
 
 ```bash
 ditto -c -k --keepParent dist/PostBridge.app PostBridge-mac.zip
@@ -82,7 +95,7 @@ artifact name carries the same label.
 `python assets/icon/make_icons.py` (needs Pillow; outputs are committed).
 
 **CI equivalent:** `.github/workflows/build-macos-arm.yml` does the same thing
-on a GitHub `macos-14` runner (manual `workflow_dispatch`). `build.sh` was
+on a GitHub `macos-15` runner (manual `workflow_dispatch`). `build.sh` was
 rewritten to mirror it, so a local build and the CI artifact should now
 contain the same thing. If they diverge, that's a bug in one of them.
 
