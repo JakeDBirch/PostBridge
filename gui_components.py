@@ -17,6 +17,25 @@ from utils import (
     _strip_take_number, _riverside_person_segment, _strip_media_type, _name_similarity
 )
 
+# ── Taking a widget down ───────────────────────────────────────────────────────
+# tkinter destroys a widget from the leaves up: one Tk destroy per descendant,
+# each making its parent lay itself out again for the child it just lost.
+# Tk takes the whole subtree down in one call, with none of that -- measured
+# on an 850-widget screen, 30 ms against 500, paid on every change of screen.
+# So Tk goes first; tkinter's own pass then finds the windows already gone and
+# only clears its books (child tables, the commands behind bindings).
+_tk_destroy = tk.BaseWidget.destroy
+
+def _destroy_whole(self):
+    try:
+        self.tk.call("destroy", self._w)
+    except tk.TclError:
+        pass
+    _tk_destroy(self)
+
+if tk.BaseWidget.destroy is not _destroy_whole:
+    tk.BaseWidget.destroy = _destroy_whole
+
 # ── Token colour helpers ───────────────────────────────────────────────────────
 _TOKEN_COLORS = [
     "#e06030",  # orange-red
