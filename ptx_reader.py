@@ -1,0 +1,297 @@
+"""Read a Pro Tools session file (.ptx).  Read only: nothing here writes one.
+
+A .ptx is a tree of blocks behind a simple XOR mask.  This reads the parts
+PostBridge needs to see what Pro Tools did with an AAF it was given:
+
+    read_session(path) -> Session
+        .sample_rate    the session's rate
+        .audio_files    the file names in the clip list, in file order
+        .clips          every whole-file and trimmed clip: its name, the
+                        file it plays, where in that file it starts
+                        (src_start) and how long it is, in samples
+        .tracks         the audio tracks, each with the clips placed on it
+                        and where (Placement.start, in samples)
+
+The layout follows the open-source ptformat reader (Damien Zammit); the
+block numbers are the ones that reader names.  Sessions saved by Pro Tools
+10 and later are read; anything else raises PtxError.
+
+    python ptx_reader.py session.ptx        prints what was read
+"""
+
+import struct
+import sys
+
+__all__ = ["PtxError", "Session", "Clip", "Track", "Placement",
+           "decode", "read_session"]
+
+
+class PtxError(Exception):
+    """The file is not a Pro Tools session this reader understands."""
+
+
+class Clip(object):
+    """One clip in the session's clip list."""
+    __slots__ = ("index", "name", "file_index", "file_name",
+                 "src_start", "length")
+
+    def __init__(self, index, name, file_index, file_name, src_start, length):
+        self.index = index
+        self.name = name
+        self.file_index = file_index
+        self.file_name = file_name          # "" when the file isn't listed
+        self.src_start = src_start          # samples into the file
+        self.length = length                # samples
+
+    def __repr__(self):
+        return "Clip({!r}, file={!r}, src_start={}, length={})".format(
+            self.name, self.file_name, self.src_start, self.length)
+
+
+class Placement(object):
+    """A clip where it sits on a track."""
+    __slots__ = ("clip", "start")
+
+    def __init__(self, clip, start):
+        self.clip = clip
+        self.start = start                  # samples from the session start
+
+    def __repr__(self):
+        return "Placement({!r} at {})".format(self.clip.name, self.start)
+
+
+class Track(object):
+    __slots__ = ("name", "placements")
+
+    def __init__(self, name):
+        self.name = name
+        self.placements = []
+
+
+class Session(object):
+    __slots__ = ("path", "sample_rate", "audio_files", "clips", "tracks")
+
+    def __init__(self, path):
+        self.path = path
+        self.sample_rate = 0
+        self.audio_files = []
+        self.clips = []
+        self.tracks = []
+
+    def placements(self):
+        """Every (track, placement), in track order."""
+        for t in self.tracks:
+            for p in t.placements:
+                yield t, p
+
+
+# ── The mask ───────────────────────────────────────────────────────────────
+def decode(raw):
+    """The plain bytes of a session file's contents."""
+    if len(raw) < 0x14 or raw[0] != 0x03:
+        raise PtxError("not a Pro Tools session file")
+    kind, value = raw[0x12], raw[0x13]
+    if kind == 0x01:
+        mul = 53
+    elif kind == 0x05:
+        mul = 11
+    else:
+        raise PtxError("unknown session encoding ({:#x})".format(kind))
+    delta = next((i for i in range(256) if (i * mul) & 0xff == value), None)
+    if delta is None:
+        raise PtxError("unreadable session key")
+    if kind == 0x05:
+        delta = (-delta) & 0xff
+    key = bytes((i * delta) & 0xff for i in range(256))
+    n = len(raw)
+    if kind == 0x05:
+        # One key byte per 4096-byte page: XOR a page at a time.
+        out = bytearray(raw)
+        for page in range(0, n, 4096):
+            k = key[(page >> 12) & 0xff]
+            if not k:
+                continue
+            lo = max(page, 0x14)
+            hi = min(page + 4096, n)
+            chunk = int.from_bytes(out[lo:hi], "little") ^ \
+                int.from_bytes(bytes([k]) * (hi - lo), "little")
+            out[lo:hi] = chunk.to_bytes(hi - lo, "little")
+        return bytes(out)
+    # The key repeats every 256 bytes.
+    out = bytearray(raw)
+    reps = (n - 0x14) // 256 + 2
+    mask = (key[0x14:] + key * reps)[:n - 0x14]
+    out[0x14:] = (int.from_bytes(out[0x14:], "little") ^
+                  int.from_bytes(mask, "little")).to_bytes(n - 0x14, "little")
+    return bytes(out)
+
+
+# ── The block tree ─────────────────────────────────────────────────────────
+class _Block(object):
+    __slots__ = ("off", "size", "kind", "kids")
+
+    def __init__(self, off, size, kind, kids):
+        self.off = off                      # of the content-type word
+        self.size = size
+        self.kind = kind
+        self.kids = kids
+
+    def all(self, kind):
+        return [b for b in self.kids if b.kind == kind]
+
+
+def _blocks(d, start, end):
+    out = []
+    i = start
+    unpack = struct.unpack_from
+    while i < end - 9:
+        if d[i] == 0x5a:
+            btype, size, kind = unpack("<HIH", d, i + 1)
+            if btype <= 0x0a and 0 < size <= end - i - 7:
+                out.append(_Block(i + 7, size, kind,
+                                  _blocks(d, i + 9, i + 7 + size)))
+                i += 7 + size
+                continue
+        i += 1
+    return out
+
+
+def _u32(d, j):
+    return struct.unpack_from("<I", d, j)[0]
+
+
+def _str(d, j):
+    """A length-prefixed string at j, and the offset just past it."""
+    n = _u32(d, j)
+    if n > 4096 or j + 4 + n > len(d):
+        raise PtxError("unreadable name in the session")
+    return d[j + 4:j + 4 + n].decode("utf-8", "replace"), j + 4 + n
+
+
+_ZERO_TICKS = 1000000000000      # what a 5-byte field holds for "nothing"
+
+
+def _read_files(d, top):
+    names = []
+    for b in top:
+        if b.kind != 0x1004:
+            continue
+        want = _u32(d, b.off + 2)
+        for c in b.all(0x103a):
+            pos = c.off + 11
+            end = c.off + c.size
+            while pos < end and len(names) < want:
+                name, pos = _str(d, pos)
+                kind = d[pos:pos + 4]
+                pos += 9
+                if kind in (b"WAVE", b"EVAW", b"AIFF", b"FFIA"):
+                    names.append(name)
+            if names:
+                break
+        break
+    return names
+
+
+def _read_clips(d, top, files):
+    clips = []
+    for b in top:
+        if b.kind not in (0x262a, 0x100b):
+            continue
+        entries = []
+        for c in b.kids:
+            if c.kind in (0x2628, 0x1007):
+                entries.append(c)
+            elif c.kind in (0x2629, 0x1008):
+                entries.extend(e for e in c.kids if e.kind in (0x2628, 0x1007))
+        for e in entries:
+            name, j = _str(d, e.off + 2)
+            nb_off, nb_len = d[j + 1] >> 4, d[j + 2] >> 4
+            k = j + 5
+            src = int.from_bytes(d[k:k + nb_off], "little")
+            k += nb_off
+            length = int.from_bytes(d[k:k + nb_len], "little")
+            if src >= _ZERO_TICKS:
+                src -= _ZERO_TICKS
+            fidx = _u32(d, e.off + e.size)
+            fname = files[fidx] if fidx < len(files) else ""
+            clips.append(Clip(len(clips), name, fidx, fname, src, length))
+        break
+    return clips
+
+
+def _read_tracks(d, top, clips):
+    # Track names with their channel numbers, then the per-channel lists
+    # of placed clips, which come in channel order.
+    by_channel = {}
+    tracks = []
+    for b in top:
+        if b.kind != 0x1015:
+            continue
+        for c in b.all(0x1014):
+            name, j = _str(d, c.off + 2)
+            t = Track(name)
+            tracks.append(t)
+            j += 1
+            nch = _u32(d, j)
+            j += 4
+            for _ in range(min(nch, 64)):
+                by_channel.setdefault(struct.unpack_from("<H", d, j)[0], t)
+                j += 2
+        break
+    for b in top:
+        if b.kind != 0x1054:
+            continue
+        for ch, c in enumerate(b.all(0x1052)):
+            t = by_channel.get(ch)
+            if t is None:
+                continue
+            first = by_channel and all(
+                by_channel.get(o) is not t for o in range(ch))
+            if not first:
+                continue                    # a stereo track's other side
+            for e in c.all(0x1050):
+                if d[e.off + 46] == 0x01:
+                    continue                # a fade, not a clip
+                for f in e.all(0x104f):
+                    idx = _u32(d, f.off + 4)
+                    start = _u32(d, f.off + 9)
+                    if idx < len(clips):
+                        t.placements.append(Placement(clips[idx], start))
+        break
+    for t in tracks:
+        t.placements.sort(key=lambda p: p.start)
+    return tracks
+
+
+def read_session(path):
+    """The Session in the .ptx file at path."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    d = decode(raw)
+    top = _blocks(d, 0x14, len(d))
+    if not top:
+        raise PtxError("no session data found")
+    s = Session(path)
+    for b in top:
+        if b.kind == 0x1028:
+            s.sample_rate = _u32(d, b.off + 4)
+            break
+    try:
+        s.audio_files = _read_files(d, top)
+        s.clips = _read_clips(d, top, s.audio_files)
+        s.tracks = _read_tracks(d, top, s.clips)
+    except (struct.error, IndexError) as exc:
+        raise PtxError("unreadable session: {}".format(exc))
+    if not s.sample_rate:
+        raise PtxError("no sample rate in the session")
+    return s
+
+
+if __name__ == "__main__":
+    _s = read_session(sys.argv[1])
+    print("{} Hz, {} files, {} clips".format(
+        _s.sample_rate, len(_s.audio_files), len(_s.clips)))
+    for _t in _s.tracks:
+        print("{!r}: {} clips".format(_t.name, len(_t.placements)))
+        for _p in _t.placements[:int(sys.argv[2]) if len(sys.argv) > 2 else 5]:
+            print("   {:>12}  {}".format(_p.start, _p.clip))

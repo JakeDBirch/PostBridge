@@ -812,3 +812,51 @@ def test_the_export_is_named_after_the_episode(app, monkeypatch, project):
     app.seq_name.set("my own name")
     assert app._export_file_stem() == "my own name"
     assert not app._errors, "\n".join(app._errors)
+
+
+def test_export_screen_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
+    """The AAF export screen reads the Pro Tools session and says whether
+    the import came in right."""
+    import config
+    import pt_check
+    aaf = tmp_path / "cut.aaf"
+    aaf.write_bytes(b"aaf")
+    app._clear()
+    app._pt_check_row(app.body, str(aaf))
+    _pump(app, 3)
+    out = [w for w in app.body.winfo_children() if w.winfo_class() == "Label"][-1]
+    assert "save the session" in out.cget("text")
+
+    def _answer(needle):
+        for _ in range(200):
+            _pump(app, 1)
+            if needle in out.cget("text"):
+                return True
+        return False
+
+    # No session has imported it yet.
+    monkeypatch.setattr(pt_check, "find_session_near", lambda p: None)
+    app._pt_check_run(str(aaf), out)
+    assert _answer("No Pro Tools session"), out.cget("text")
+    assert out.cget("fg") == config.WARN
+
+    # One has, and every clip came in right.
+    ptx = tmp_path / "ep.ptx"
+    ptx.write_bytes(b"ptx")
+    rep = pt_check.Report(str(aaf), str(ptx))
+    rep.sent = [pt_check.Sent("VO", "guest.wav", 1.0, 2.0, 0.0)]
+    rep.sent[0].status = pt_check.OK
+    rep.names_aaf = True
+    monkeypatch.setattr(pt_check, "find_session_near", lambda p: str(ptx))
+    monkeypatch.setattr(pt_check, "check_import", lambda a, p: rep)
+    app._pt_check_run(str(aaf), out)
+    assert _answer("came in from the right files"), out.cget("text")
+    assert "Read ep.ptx" in out.cget("text")
+    assert out.cget("fg") == config.SUCCESS
+
+    # One clip linked to the wrong file.
+    rep.sent[0].status, rep.sent[0].found = pt_check.WRONG, "other.wav-01"
+    app._pt_check_run(str(aaf), out)
+    assert _answer("came in from the wrong file"), out.cget("text")
+    assert out.cget("fg") == config.ERR
+    assert not app._errors, "\n".join(app._errors)

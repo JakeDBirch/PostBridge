@@ -10753,10 +10753,85 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                      font=FB, bg=SURF, fg=SUB).pack(side="left")
             tk.Label(r, text=val, font=FB, bg=SURF, fg=TEXT).pack(side="left")
         tk.Frame(card, bg=BG, height=8).pack()
+        if fmt == "AAF":
+            self._pt_check_row(self.body, self.out_path.get())
         tk.Frame(self.body, bg=BG, height=20).pack()
         nav = tk.Frame(self.body, bg=BG); nav.pack()
         self._btn(nav, "← BACK", self._step5).pack(side="left", padx=(0, 10))
         self._btn(nav, "START NEW EPISODE", self._reset).pack(side="left")
+
+    # ── Did Pro Tools make what the AAF asked for? ────────────────────────────
+    def _pt_check_row(self, parent, aaf_path):
+        """A button that reads the Pro Tools session this AAF was imported
+        into and says whether every clip came in from the right file."""
+        tk.Frame(parent, bg=BG, height=16).pack()
+        row = tk.Frame(parent, bg=BG)
+        row.pack()
+        out = tk.Label(parent, text="After importing the AAF into Pro Tools, "
+                       "save the session, then check it here.",
+                       font=FB, bg=BG, fg=SUB, wraplength=760,
+                       justify="center")
+        self._btn(row, "CHECK PRO TOOLS IMPORT",
+                  lambda: self._pt_check_run(aaf_path, out),
+                  small=True).pack(side="left", padx=(0, 8))
+        self._btn(row, "CHOOSE SESSION…",
+                  lambda: self._pt_check_choose(aaf_path, out),
+                  small=True).pack(side="left")
+        out.pack(pady=(8, 0))
+
+    def _pt_check_choose(self, aaf_path, out):
+        ptx = filedialog.askopenfilename(
+            title="The Pro Tools session this AAF was imported into",
+            initialdir=os.path.dirname(aaf_path) or None,
+            filetypes=[("Pro Tools session", "*.ptx")])
+        if ptx:
+            self._pt_check_run(aaf_path, out, ptx)
+
+    def _pt_check_run(self, aaf_path, out, ptx=None):
+        """Run the check off the UI thread and write the answer into out."""
+        import pt_check
+        import ptx_reader
+
+        def _show(text, colour):
+            self._ui(lambda: out.winfo_exists() and
+                     out.config(text=text, fg=colour))
+
+        if not os.path.isfile(aaf_path):
+            _show("The AAF is no longer at {}.".format(aaf_path), ERR)
+            return
+        _show("Reading the Pro Tools session…", SUB)
+
+        def _worker():
+            try:
+                path = ptx or pt_check.find_session_near(aaf_path)
+                if not path:
+                    _show("No Pro Tools session near this AAF has imported "
+                          "it yet. Import it, save the session, and check "
+                          "again — or choose the session.", WARN)
+                    return
+                rep = pt_check.check_import(aaf_path, path)
+            except ptx_reader.PtxError as exc:
+                _show("That session couldn't be read: {}".format(exc), ERR)
+                return
+            except Exception as exc:
+                _show("The check failed: {}".format(exc), ERR)
+                return
+            text = pt_check.lines(rep)
+            try:
+                saved = time.strftime(
+                    "%b %d %H:%M", time.localtime(os.path.getmtime(path)))
+            except OSError:
+                saved = "?"
+            text.append("Read {} (saved {}).".format(
+                os.path.basename(path), saved))
+            if not rep.names_aaf:
+                text.append("That session doesn't list this AAF as its "
+                            "last import.")
+            colour = ERR if not rep.ok else \
+                SUCCESS if rep.names_aaf else WARN
+            _show("\n".join(text), colour)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
 
     # ── Script Formatter workflow ─────────────────────────────────────────────

@@ -2,6 +2,15 @@
 
 ---
 
+## December 4, 2026
+
+### AAF export: check the Pro Tools import
+- **The AAF EXPORTED screen can now check what Pro Tools made of the AAF.** Import the AAF, save the session, then press **CHECK PRO TOOLS IMPORT**. PostBridge reads the session file and tells you whether every clip came in from the file the AAF named.
+- **A clip linked to the wrong file is named,** with its time, its track, the file that was sent and the one Pro Tools used. This is the fault where a pull plays the right stretch of the wrong recording.
+- **Editing is not a fault.** Clips you have trimmed or deleted since the import are counted as such, not flagged.
+- **It finds the session itself:** the first one saved after the export, in the episode's folders (Session File Backups included), that lists this AAF as imported. **CHOOSE SESSION…** picks one by hand.
+- The session file is only read, never written. It shows what was in it at its last save.
+
 ## December 2, 2026
 
 ### Assembly: find in the script (Ctrl+F)
