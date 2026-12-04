@@ -1404,6 +1404,20 @@ class AssemblyWindow(object):
             return b
 
         p = self._panel("TRANSPORT", fixed=True)
+        # A transcription pass, at the strip's right end while one runs: the
+        # palette, with its own bar, is usually away.  A click opens it there.
+        self._transport = p
+        self.tx_strip = tk.Frame(self._bar, bg=SURF, cursor="hand2")
+        self.tx_strip_lbl = tk.Label(self.tx_strip, text="", font=(FB[0], 10),
+                                     bg=SURF, fg=ACCENT, cursor="hand2")
+        self.tx_strip_lbl.pack(side="left", padx=(0, 8))
+        self.tx_strip_bar = _FlatProgressBar(self.tx_strip, height=6, bg=SURF2,
+                                             width=140)
+        self.tx_strip_bar.pack(side="left")
+        for w in (self.tx_strip, self.tx_strip_lbl, self.tx_strip_bar,
+                  self.tx_strip_bar._cv):
+            w.bind("<Button-1>",
+                   lambda _e: self.show_palette_at("TRANSCRIPT"))
         self.tc_lbl = tk.Label(p, text=_fmt_tc(0), font=_TC_FONT, bg=SURF,
                                fg=TEXT, width=10, anchor="w")
         p.add(self.tc_lbl)
@@ -2514,10 +2528,28 @@ class AssemblyWindow(object):
         n = len(self._loading)
         fn = getattr(self.app, "_refine_short", None)
         refine = fn() if fn is not None else ""
-        bits = (["Loading audio … {} pulls to go".format(n)] if n else []) + \
-            ([refine] if refine else [])
-        self.load_lbl.config(text="   ·   ".join(bits),
-                             fg=ACCENT if refine else SUB)
+        self.load_lbl.config(
+            text="Loading audio … {} pulls to go".format(n) if n else "")
+        self._show_tx_strip(refine)
+
+    def _show_tx_strip(self, text):
+        """The transport strip's readout of a transcription pass: its few
+        words and a bar; away when none runs."""
+        if not text:
+            if self.tx_strip.winfo_manager():
+                self.tx_strip.pack_forget()
+            return
+        app = self.app
+        fn = getattr(app, "_refine_progress", None)
+        frac = fn() if fn is not None else None
+        if frac is None:
+            fn = getattr(app, "_refine_draft_progress", None)
+            frac = fn() if fn is not None else None
+        if text != self.tx_strip_lbl.cget("text"):
+            self.tx_strip_lbl.config(text=text)
+        self.tx_strip_bar.set(frac or 0.0, 1.0)
+        if not self.tx_strip.winfo_manager():
+            self.tx_strip.pack(side="right", padx=(0, 12), before=self._transport)
 
     # ── Script pane ──────────────────────────────────────────────────────
     def _build_line(self, r, c, fade):

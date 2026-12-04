@@ -751,7 +751,15 @@ def test_the_panel_shows_the_pass_running(view):
     assert win.refine_key.lbl.cget("text") == "Cancel refining"
     assert win.refine_key.on
     assert win.refine_bar._pct == pytest.approx(0.4)
-    assert "40%" in win.load_lbl.cget("text")          # always in view
+    # Always in view: on the transport strip, a click opening the palette.
+    assert win.tx_strip.winfo_manager()
+    assert "40%" in win.tx_strip_lbl.cget("text")
+    assert win.tx_strip_bar._pct == pytest.approx(0.4)
+    assert "Refining" not in win.load_lbl.cget("text")
+    assert not win.palette_shown()
+    win.tx_strip_lbl.event_generate("<Button-1>")
+    app.update()
+    assert win.palette_shown()
 
 
 def test_the_panels_button_starts_a_pass_and_cancels_a_running_one(view):
@@ -782,6 +790,7 @@ def test_the_panel_settles_when_it_finishes_and_offers_the_new_cut(view):
     assert not win.refine_key.on
     assert win.refine_bar._pct == 0.0
     assert "Refining" not in win.load_lbl.cget("text")
+    assert not win.tx_strip.winfo_manager()
     assert win.recut_key is not None
     app._refine_held = lambda: False
     win.show_refine_status()

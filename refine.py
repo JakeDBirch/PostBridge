@@ -223,16 +223,28 @@ class RefineMixin(object):
                 return min(1.0, live.frontier / live.total)
             return 0.0
 
+    def _refine_draft_progress(self):
+        """How far the first pass is through its file, 0 to 1; None when it
+        isn't running."""
+        st = self._rf()
+        with st.lock:
+            live = st.live.get(st.draft)
+        if live is not None and live.total > 0:
+            return min(1.0, live.frontier / float(live.total))
+        return None
+
     def _refine_short(self):
-        """A few words for the line under the track; empty when not running."""
+        """A few words for the Assembly's transport strip; empty when no pass
+        is running."""
         frac = self._refine_progress()
         if frac is None:
-            st = self._rf()
-            with st.lock:
-                live = st.live.get(st.draft)
-            if live is not None and live.total > 0:
+            draft = self._refine_draft_progress()
+            if draft is not None:
+                st = self._rf()
+                with st.lock:
+                    live = st.live.get(st.draft)
                 return "First pass with {}  {:.0f}%".format(
-                    live.model, min(100.0, live.frontier * 100.0 / live.total))
+                    live.model if live else "", draft * 100.0)
             return ""
         return "Refining with {}  {:.0f}%".format(
             engines.get_active_model_size(), frac * 100.0)
