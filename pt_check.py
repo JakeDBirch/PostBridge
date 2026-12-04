@@ -219,13 +219,33 @@ def _placed(session, wanted):
             file_stem.setdefault(c.file_index, st)
     by = {}
     seen = set()
-    for _t, p in session.placements():
-        c = p.clip
-        if not c.length or ".grp" in c.name or c.index in seen:
+    for stems, a, b, _tl, name, _track, index in placed_clips(
+            session, wanted, file_stem):
+        if index in seen:
             continue
-        seen.add(c.index)
+        seen.add(index)
+        for st in stems:
+            by.setdefault(st, []).append((a, b, name))
+    return by
+
+
+def placed_clips(session, wanted, file_stem=None):
+    """Every clip on a track, as (source stems, source start, source end,
+    timeline start, shown name, track name, clip index), in seconds.  The
+    stems are what the clip could be a piece of: see _placed."""
+    sr = float(session.sample_rate)
+    if file_stem is None:
+        file_stem = {}
+        for c in session.clips:
+            st = _stem(c.name)
+            if st in wanted and c.file_name:
+                file_stem.setdefault(c.file_index, st)
+    out = []
+    for t, p in session.placements():
+        c = p.clip
+        if not c.length or ".grp" in c.name:
+            continue
         a = c.src_start / sr
-        b = a + c.length / sr
         stems = {_stem(c.name)}
         if c.file_name:
             stems.add(_stem(c.file_name))
@@ -233,9 +253,9 @@ def _placed(session, wanted):
                 stems.add(file_stem[c.file_index])
         if stems & wanted:
             stems &= wanted             # it is that source, whatever else
-        for st in stems:
-            by.setdefault(st, []).append((a, b, c.name))
-    return by
+        out.append((stems, a, a + c.length / sr, p.start / sr, c.name,
+                    t.name, c.index))
+    return out
 
 
 def check_import(aaf_path, ptx_path):
@@ -273,12 +293,13 @@ def check_import(aaf_path, ptx_path):
 
 
 # ── Which session ──────────────────────────────────────────────────────────
-def find_session(aaf_path, folders, max_files=80):
+def find_session(aaf_path, folders, max_files=80, latest=False):
     """The session file that best shows what importing this AAF made: the
     OLDEST .ptx under the folders (their Session File Backups included),
     saved after the AAF was written, that names the AAF as imported --
-    the nearest to the import itself, before much editing.  None if no
-    session names it."""
+    the nearest to the import itself, before much editing.  With `latest`,
+    the NEWEST such file instead: the session as it stands now.  None if
+    no session names it."""
     try:
         made = os.path.getmtime(aaf_path)
     except OSError:
@@ -299,7 +320,7 @@ def find_session(aaf_path, folders, max_files=80):
                         continue
                     if mt >= made:
                         cands.append((mt, p))
-    cands.sort()
+    cands.sort(reverse=latest)
     for _mt, p in cands[:max_files]:
         try:
             with open(p, "rb") as fh:
@@ -311,7 +332,7 @@ def find_session(aaf_path, folders, max_files=80):
     return None
 
 
-def find_session_near(aaf_path, levels=3):
+def find_session_near(aaf_path, levels=3, latest=False):
     """find_session, looking in the AAF's folder and then the folders
     above it, nearest first -- far enough to reach an episode folder's
     PRO TOOLS from its AAF folder.  A drive's top folder is never
@@ -324,7 +345,7 @@ def find_session_near(aaf_path, levels=3):
             break                           # the drive itself
         if folder not in tried:
             tried.add(folder)
-            hit = find_session(aaf_path, [folder])
+            hit = find_session(aaf_path, [folder], latest=latest)
             if hit:
                 return hit
         folder = parent

@@ -1461,6 +1461,7 @@ class AssemblyWindow(object):
                             self.toggle_view, toggle=True)
         key(p, "Find in script", "Ctrl+F", self.find_text)
         key(p, "Find in recording", "Ctrl+Shift+F", self.find_in_recording)
+        key(p, "Read Pro Tools edits", "", self.read_pro_tools_back)
         gap = tk.Frame(p, bg=SURF)
         tk.Label(gap, text="Default gap", font=(FB[0], 10), bg=SURF,
                  fg=TEXT).pack(side="left", padx=(0, 4))
@@ -6494,6 +6495,140 @@ class AssemblyWindow(object):
 
     def _show_rate(self):
         self.rate_lbl.config(text="{:g}×".format(self._rate))
+
+    # ── Pro Tools' edits, back into the cut ──────────────────────────────
+    def read_pro_tools_back(self, ptx=None):
+        """Read the Pro Tools session this cut was exported to and offer
+        the edits made there -- trims, cuts, deletions, the silences -- as
+        one undo step (see pt_roundtrip).  `ptx`: the session file; found
+        beside the last AAF export, or asked for, when not given."""
+        import pt_check
+        import pt_roundtrip
+        import ptx_reader
+        from tkinter import filedialog
+        if self._closed:
+            return
+        app = self.app
+        var = getattr(app, "out_path", None)
+        aaf = (var.get() if var is not None else "").strip()
+        if not (aaf.lower().endswith(".aaf") and os.path.isfile(aaf)):
+            aaf = ""
+        if ptx is None and not aaf:
+            ptx = filedialog.askopenfilename(
+                parent=self.win,
+                title="The Pro Tools session this cut was exported to",
+                filetypes=[("Pro Tools session", "*.ptx")])
+            if not ptx:
+                return
+        edited, int_assets = app._collect_export_inputs()[:2]
+        placed = engines.layout_timeline(
+            edited, app.gap_var.get(), LAYOUT_SR, int_assets,
+            fade_secs=self._default_fades())[0]
+        pulls = pt_roundtrip.pulls_from_layout(placed, LAYOUT_SR)
+        ui = getattr(app, "_ui", None) or (lambda cb: self.win.after(0, cb))
+
+        def _worker():
+            path, err, back = ptx, "", None
+            try:
+                if path is None:
+                    path = pt_check.find_session_near(aaf, latest=True)
+                if path:
+                    session = ptx_reader.read_session(path)
+                    skip = ()
+                    if aaf:
+                        skip = pt_roundtrip.unsent(
+                            pulls, pt_check.read_aaf_clips(aaf))
+                    back = pt_roundtrip.read_back(pulls, session, skip=skip)
+                    for o in skip:
+                        lab = next((p.label for p in pulls if p.order == o),
+                                   "#{}".format(o))
+                        back.notes.append(
+                            "{} has changed here since the AAF was exported: "
+                            "left as it is.".format(lab))
+            except ptx_reader.PtxError as exc:
+                err = "That session couldn't be read: {}".format(exc)
+            except Exception as exc:
+                err = "Reading Pro Tools back failed: {}".format(exc)
+            ui(lambda: self._pt_back_done(path, err, back))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _pt_back_done(self, path, err, back):
+        from tkinter import filedialog
+        if self._closed:
+            return
+        if err:
+            messagebox.showerror("Read Pro Tools edits", err, parent=self.win)
+            return
+        if not path:
+            # No session beside the export names it: ask for the session.
+            ptx = filedialog.askopenfilename(
+                parent=self.win,
+                title="No session found that imported the AAF: choose it",
+                filetypes=[("Pro Tools session", "*.ptx")])
+            if ptx:
+                self.read_pro_tools_back(ptx)
+            return
+        self._pt_back_show(path, back)
+
+    def _pt_back_show(self, path, back):
+        """What was found, to look over before it is applied."""
+        old = getattr(self, "_pt_back_win", None)
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        w = tk.Toplevel(self.win)
+        self._pt_back_win = w
+        w.title("Read Pro Tools edits")
+        w.configure(bg=BG)
+        w.transient(self.win)
+        # Fewer than half the pulls in the session: not this cut's session.
+        strange = back.pulls and back.matched * 2 < back.pulls
+        head = ("This session holds {} of the cut's {} pulls: it doesn't "
+                "look like this cut's session. Nothing can be applied."
+                .format(back.matched, back.pulls)) if strange \
+            else back.summary()
+        tk.Label(w, text=head, font=FBT, bg=BG, fg=WARN if strange else TEXT,
+                 wraplength=640, justify="left").pack(
+                     anchor="w", padx=18, pady=(16, 6))
+        try:
+            saved = time.strftime("%b %d %H:%M",
+                                  time.localtime(os.path.getmtime(path)))
+        except OSError:
+            saved = "?"
+        tk.Label(w, text="Read {} (saved {}).".format(
+            os.path.basename(path), saved), font=(FB[0], 10), bg=BG,
+            fg=SUB).pack(anchor="w", padx=18)
+        rows = [repr(c) for c in back.changes] if not strange else []
+        rows += back.notes
+        if rows:
+            box = tk.Text(w, width=78, height=min(18, max(4, len(rows))),
+                          font=(FB[0], 10), bg=SURF, fg=TEXT, relief="flat",
+                          wrap="word", padx=10, pady=8)
+            box.insert("1.0", "\n".join(rows))
+            box.config(state="disabled")
+            box.pack(fill="both", expand=True, padx=18, pady=(10, 0))
+        bar = tk.Frame(w, bg=BG)
+        bar.pack(fill="x", padx=18, pady=14)
+
+        def _apply():
+            w.destroy()
+            self.app._assembly_edit_many(
+                back.edits, ignores=back.ignores,
+                gaps_after=back.gaps_after)
+            self.schedule_refresh()
+
+        self._pt_back_apply = _apply if not (strange or back.empty) else None
+        if self._pt_back_apply:
+            tk.Button(bar, text="APPLY TO THE CUT", command=_apply,
+                      font=FB, bg=ACCENT, fg=TEXT, relief="flat", bd=0,
+                      padx=14, pady=6, activebackground=ACCENT).pack(
+                          side="left", padx=(0, 8))
+        tk.Button(bar, text="CLOSE", command=w.destroy, font=FB, bg=SURF3,
+                  fg=TEXT, relief="flat", bd=0, padx=14, pady=6).pack(
+                      side="left")
+        if self._pt_back_apply:
+            tk.Label(bar, text="One undo step.", font=(FB[0], 10), bg=BG,
+                     fg=SUB).pack(side="left", padx=10)
 
     # ── Keys ─────────────────────────────────────────────────────────────
     def _on_key(self, e):

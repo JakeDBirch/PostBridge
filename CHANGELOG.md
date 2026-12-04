@@ -4,6 +4,13 @@
 
 ## December 4, 2026
 
+### Assembly: read Pro Tools edits back into the cut
+- **Read Pro Tools edits** (Edit panel) reads the Pro Tools session the cut was exported to and brings back what you changed there. It shows the list first; **APPLY TO THE CUT** makes the changes as one undo step.
+- **What comes back:** a clip's trimmed start or end, a clip cut into more regions (with the silence you left between them), a deleted clip or a deleted pull (the pull is set to IGNORE), and the silence between pulls.
+- **What doesn't, and is listed instead:** audio you added in Pro Tools, and pulls moved past or over their neighbours. Fades, levels and a pull's second microphone are not read.
+- **A pull you changed in PostBridge after exporting is left alone,** and named, so reading back never undoes newer work here.
+- It reads the newest session saved beside the last AAF export that lists that AAF as imported; if there isn't one, it asks for the session. Save in Pro Tools first: it sees the session as last saved.
+
 ### AAF export: check the Pro Tools import
 - **The AAF EXPORTED screen can now check what Pro Tools made of the AAF.** Import the AAF, save the session, then press **CHECK PRO TOOLS IMPORT**. PostBridge reads the session file and tells you whether every clip came in from the file the AAF named.
 - **A clip linked to the wrong file is named,** with its time, its track, the file that was sent and the one Pro Tools used. This is the fault where a pull plays the right stretch of the wrong recording.
