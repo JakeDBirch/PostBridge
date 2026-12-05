@@ -6130,8 +6130,33 @@ def interview_export_paths(res, int_assets):
              if p and not _is_temp_mix_path(p)]
     apaths = [p for p in paths if p and is_audio(p)]
     if not apaths:
-        apaths = [p for p in paths if p and is_video(p)]
+        # A video with no audio track is not a source of audio: Riverside's
+        # "raw-video" files and most camera proxies carry none.  One left in
+        # here became a track of clips pointing at the video itself, which
+        # Pro Tools refuses.  (Only a file known to be silent goes: a probe
+        # that got no answer is not proof.)
+        apaths = [p for p in paths if p and is_video(p)
+                  and has_audio_track(p) is not False]
     return apaths
+
+
+def silent_export_videos(results, int_assets):
+    """{token: [video files]} for the videos an export leaves out because
+    they carry no audio track -- where a token has no audio file of its
+    own and so is exported from its video's sound."""
+    out = {}
+    for r in results or []:
+        tok = r.get("token")
+        if r.get("is_vo") or tok in out:
+            continue
+        paths = [p for p in (r.get("_export_paths")
+                             or (int_assets or {}).get(tok) or _matched_files(r))
+                 if p and not _is_temp_mix_path(p)]
+        if any(is_audio(p) for p in paths):
+            out[tok] = []
+            continue
+        out[tok] = [p for p in paths if is_video(p) and has_audio_track(p) is False]
+    return {t: v for t, v in out.items() if v}
 
 
 def kept_segments(segments, seg_gaps=None):
@@ -6636,6 +6661,12 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
             _src_lines.append("       video: {}".format(os.path.basename(_p)))
     if _src_lines:
         _prog("AAF source manifest:\n" + "\n".join(_src_lines))
+    for _tok, _vids in sorted(silent_export_videos(results, int_assets).items()):
+        _prog("NOTE: [{}] {} no audio track, so nothing is exported from "
+              "{}: {}".format(
+                  _tok, "has" if len(_vids) == 1 else "have",
+                  "it" if len(_vids) == 1 else "them",
+                  ", ".join(os.path.basename(p) for p in _vids)))
 
     vo_takes_by_part = {}
     if vo_takes_with_offset:
@@ -6852,12 +6883,29 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
                     "-c:a", "pcm_s24le",        # 24-bit PCM
                     wav_path,
                 ]
+                # A source that will not convert stops the export.  It used
+                # to be linked as it was instead -- a video, an m4a -- which
+                # Pro Tools refuses on import, long after anything here could
+                # say why.
                 try:
                     r = _run(cmd, capture_output=True, timeout=600)
-                    if r.returncode != 0:
-                        wav_path = src   # fall back to original on ffmpeg error
-                except Exception:
-                    wav_path = src       # fall back on timeout / missing ffmpeg
+                    why = "" if r.returncode == 0 else (
+                        (r.stderr or b"").decode(errors="replace").strip()
+                        .splitlines() or ["ffmpeg failed"])[-1]
+                except BuildCancelled:
+                    raise
+                except Exception as exc:
+                    why = str(exc).splitlines()[0] if str(exc) else repr(exc)
+                if why:
+                    try:
+                        os.remove(wav_path)      # a part-written file
+                    except OSError:
+                        pass
+                    if has_audio_track(src) is False:
+                        why = "it has no audio track"
+                    raise RuntimeError(
+                        "Couldn't make audio for the AAF from {}: {}".format(
+                            os.path.basename(src), why))
 
             # ── SourceMob (physical file) ─────────────────────────────────────
             src_mob = f.create.SourceMob()
