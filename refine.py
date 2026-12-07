@@ -49,6 +49,8 @@ LAND_AHEAD = 3          # VO lines looked for at a time past the last one found
 
 # What the user set on a pull that a new match must not take with it.
 _KEEP_KEYS = ("markers", "gap_after", "gap_after_s")
+# How the note on a row that kept its cut against a refined match begins.
+KEPT_NOTE = "kept your edit — refined match is"
 
 
 class DraftLine(object):
@@ -801,23 +803,36 @@ class RefineMixin(object):
         (the row took it), "kept" (the user's cut stands), or None (nothing a
         card shows has changed)."""
         fresh.pop("_refined", None)
+        take = bool(fresh.pop("_take", False))      # asked for: see _refine_take_kept
         order = fresh.get("order")
         if cur.get("_s4_reassigned") or (
                 fresh.get("token") and cur.get("token")
                 and fresh.get("token") != cur.get("token")):
             return "kept"
         self._rf().rebase[order] = dict(fresh)
-        if cur.get("_s4_accepted"):
-            # Your cut wins; the better words still belong to it.
-            if fresh.get("words"):
-                cur["words"] = fresh["words"]
-            if "_tx_model" in fresh:
-                cur["_tx_model"] = fresh["_tx_model"]
-            if not self._segs_same(cur.get("segments"), fresh.get("segments")):
-                _i, _o = fresh.get("rec_in_tc", ""), fresh.get("rec_out_tc", "")
-                cur["_bg_note"] = ("kept your edit — refined match is {} → {}".format(_i, _o)
-                                   if _i and _o else "kept your edit")
-            return "kept"
+        accepted = bool(cur.get("_s4_accepted"))
+        if accepted:
+            differs = not self._segs_same(cur.get("segments"), fresh.get("segments"))
+            # Accepting a pull is not editing it.  A row accepted while it
+            # still held the draft's match -- its cut exactly as the matcher
+            # made it -- has nothing of the user's to protect, and the
+            # draft's word times are a third of a second out as often as
+            # not: those cuts used to stay for good, clipped at both ends.
+            untouched = "_match_segs" in cur and self._segs_same(
+                cur.get("segments"), cur.get("_match_segs"))
+            real = fresh.get("segments") and \
+                fresh.get("status") not in engines._TERMINAL_SKIP_STATUSES
+            if not (differs and real and (take or untouched)):
+                # Your cut wins; the better words still belong to it.
+                if fresh.get("words"):
+                    cur["words"] = fresh["words"]
+                if "_tx_model" in fresh:
+                    cur["_tx_model"] = fresh["_tx_model"]
+                if differs:
+                    _i, _o = fresh.get("rec_in_tc", ""), fresh.get("rec_out_tc", "")
+                    cur["_bg_note"] = ("{} {} → {}".format(KEPT_NOTE, _i, _o)
+                                       if _i and _o else "kept your edit")
+                return "kept"
         if cur.get("segments") and not fresh.get("segments"):
             cur["_bg_note"] = "the refined transcript found no match — kept the draft's"
             if "_tx_model" in fresh:
@@ -830,7 +845,146 @@ class RefineMixin(object):
         cur.update(fresh)
         cur.update(keep)
         cur["_bg_matched"] = True
+        cur["_match_segs"] = [list(s) for s in cur.get("segments") or []]
+        if accepted:
+            # It was accepted as something else: back to be looked at.
+            cur["_s4_accepted"] = False
+            cur["_bg_note"] = ("took the refined match — check again" if take else
+                               "the refined match arrived after you accepted the "
+                               "draft's — check again")
+            return "reopened"
         return None if same else "upgraded"
+
+    # ── Pulls left on an earlier cut ─────────────────────────────────────
+    def _refine_kept(self):
+        """The accepted pulls whose cut differs from the refined match: kept
+        as hand edits, though nothing says they were edited (anything
+        accepted before a refined match arrived was kept, before rows
+        remembered what the matcher made)."""
+        return [r for r in (getattr(self, "results", None) or [])
+                if r.get("_s4_accepted")
+                and str(r.get("_bg_note") or "").startswith(KEPT_NOTE)]
+
+    def _refine_take_kept(self, orders=None):
+        """Give those pulls (or just *orders*) the refined match, and put
+        them back to be checked.  Matched again from the transcripts as they
+        stand now, off the UI thread."""
+        if getattr(self, "_reconcile_busy", False) or self._refine_running():
+            messagebox.showinfo(
+                "Take the refined matches",
+                "A transcription pass is still running.  Try again when it has finished.")
+            return
+        rows = [r for r in self._refine_kept()
+                if orders is None or r.get("order") in orders]
+        if not rows:
+            return
+        wanted = {r.get("order") for r in rows}
+
+        def _work():
+            try:
+                batch, takes_by_part = self._refine_matches_for(rows)
+            except Exception as e:
+                msg = str(e)
+                self._ui(lambda: messagebox.showerror("Take the refined matches", msg))
+                return
+            batch = [dict(f, _take=True) for f in batch if f.get("order") in wanted]
+            self._ui(lambda: self._refine_apply(batch, None, takes_by_part))
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _refine_match_again(self):
+        """Match every pull against the transcripts as they stand and offer
+        the ones that come out differently: for a cut made before the matcher
+        was put right, or left on a draft.  Pulls trimmed by hand are left
+        alone where that is known."""
+        if getattr(self, "_reconcile_busy", False) or self._refine_running():
+            messagebox.showinfo(
+                "Match the script again",
+                "A transcription pass is still running.  Try again when it has finished.")
+            return
+        rows = [r for r in (getattr(self, "results", None) or [])
+                if r.get("segments") and not r.get("_s4_ignored")
+                and not r.get("_s4_reassigned")]
+        if not rows:
+            return
+
+        def _work():
+            try:
+                batch, takes_by_part = self._refine_matches_for(rows)
+            except Exception as e:
+                msg = str(e)
+                self._ui(lambda: messagebox.showerror("Match the script again", msg))
+                return
+            self._ui(lambda: self._refine_offer(batch, takes_by_part))
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _refine_changes(self, batch):
+        """(the matches in *batch* that differ from their pull's cut, how many
+        differing pulls were left out as trimmed by hand)."""
+        by = {r.get("order"): r for r in (getattr(self, "results", None) or [])}
+        change, hand = [], 0
+        for f in batch:
+            cur = by.get(f.get("order"))
+            if cur is None or not f.get("segments") \
+                    or f.get("status") in engines._TERMINAL_SKIP_STATUSES \
+                    or cur.get("_s4_ignored") or cur.get("_s4_reassigned"):
+                continue
+            if self._segs_same(cur.get("segments"), f.get("segments")):
+                continue
+            if "_match_segs" in cur and not self._segs_same(
+                    cur.get("segments"), cur.get("_match_segs")):
+                hand += 1
+                continue
+            change.append(f)
+        return change, hand
+
+    def _refine_offer(self, batch, takes_by_part):
+        change, hand = self._refine_changes(batch)
+        left = ("\n\n{} pull{} trimmed by hand {} left as {}.".format(
+            hand, "" if hand == 1 else "s", "is" if hand == 1 else "are",
+            "it is" if hand == 1 else "they are") if hand else "")
+        if not change:
+            messagebox.showinfo("Match the script again",
+                                "Every pull already has the match the script gives now." + left)
+            return
+        if not messagebox.askyesno(
+                "Match the script again",
+                "{} pull{} match{} differently now.\n\nTake the new match for {}?  "
+                "{} back to be checked, and any trim made to {} by hand is "
+                "replaced.{}".format(
+                    len(change), "" if len(change) == 1 else "s",
+                    "es" if len(change) == 1 else "",
+                    "it" if len(change) == 1 else "all of them",
+                    "It goes" if len(change) == 1 else "They go",
+                    "it" if len(change) == 1 else "them", left)):
+            return
+        self._refine_apply([dict(f, _take=True) for f in change], None, takes_by_part)
+
+    def _refine_matches_for(self, rows):
+        """Worker: today's match for each of *rows*, from the transcripts as
+        they stand: (batch, takes by VO part).  A VO part is matched whole,
+        so its batch holds the part's other lines too."""
+        batch, takes_by_part = [], {}
+        for pi in sorted({r.get("part_index") for r in rows if r.get("is_vo")},
+                         key=lambda v: (v is None, v)):
+            takes = self._refine_takes(pi)
+            if not takes:
+                continue
+            takes_by_part[pi] = takes
+            blocks = [b for b in (getattr(self, "vo_blocks", None) or [])
+                      if b.get("part_index") == pi]
+            batch.extend(engines.reconcile_vo_part(blocks, takes))
+        pulls = {p.get("order"): p for p in (getattr(self, "pulls", None) or [])}
+        by_src = {}
+        for r in rows:
+            if not r.get("is_vo") and r.get("source_audio") and r.get("order") in pulls:
+                by_src.setdefault(r["source_audio"], []).append(r)
+        for src, mine in by_src.items():
+            data = {"transcript": self._refine_words(src) or [],
+                    "audio_cache": src, "media": [src],
+                    "id": mine[0].get("token") or "", "_file_path": src}
+            for r in mine:
+                batch.append(engines.reconcile_pull_from_session(pulls[r["order"]], data))
+        return batch, takes_by_part
 
     # ── A monolog's new cut ──────────────────────────────────────────────
     def _refine_row_touched(self, r):

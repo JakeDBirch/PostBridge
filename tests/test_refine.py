@@ -1324,3 +1324,95 @@ def test_paragraphs_left_over_fill_in_when_the_cut_stays_as_it_is(media, monkeyp
     assert rows[1]["status"] == "ok" and rows[1]["segments"]
     assert rows[1]["segments"][0][0] == pytest.approx(10.0, abs=0.2)
     assert rows[0]["segments"] == [(0.0, 1.0)] and rows[0]["_s4_accepted"]
+
+
+def test_accepting_a_draft_match_is_not_editing_it(media, monkeypatch):
+    """Rows accepted before the refined match arrived all kept the draft's
+    cut "as your edit", though nothing had been edited: 31 pulls of an
+    episode stayed a third of a second out, clipped at both ends."""
+    from refine import KEPT_NOTE
+    stream = _Stream(monkeypatch)
+    app = _make_app()
+    app._assembly = _View()
+    app.pulls = [_pull(1, 1.0, 2.5, "we walked the ridge"),
+                 _pull(2, 5.0, 6.0, "then quiet"),
+                 _pull(3, 7.0, 8.0, "and on")]
+    app.results = [
+        # Accepted exactly as the draft matched it.
+        _row(1, 1.0, 2.2, media, _s4_accepted=True, _match_segs=[[1.0, 2.2]]),
+        # Trimmed by hand, then accepted.
+        _row(2, 5.0, 5.5, media, _s4_accepted=True, _match_segs=[[5.0, 5.9]]),
+        # Accepted before rows remembered what the matcher made.
+        _row(3, 7.0, 7.5, media, _s4_accepted=True),
+    ]
+    app._refine_resume()
+    assert _pump(app, lambda: bool(stream.sizes))
+    assert _finish(app, stream, [
+        _word("we", 1.1, 1.2), _word("walked", 1.3, 1.6), _word("the", 1.7, 1.8),
+        _word("ridge", 1.9, 2.4), _word("then", 5.2, 5.3), _word("quiet", 5.4, 5.8),
+        _word("and", 7.2, 7.3), _word("on", 7.4, 7.7)])
+    by = {r["order"]: r for r in app.results}
+    # Untouched: it takes the refined match and goes back to be checked.
+    assert by[1]["segments"][-1][1] == pytest.approx(2.4)
+    assert not by[1]["_s4_accepted"] and "check again" in by[1]["_bg_note"]
+    assert by[1]["_match_segs"] == [list(s) for s in by[1]["segments"]]
+    # Hand-edited: the user's cut stands.
+    assert by[2]["segments"] == [(5.0, 5.5)] and by[2]["_s4_accepted"]
+    assert by[2]["_bg_note"].startswith(KEPT_NOTE)
+    # Unknown: kept, and listed as waiting.
+    assert by[3]["segments"] == [(7.0, 7.5)] and by[3]["_s4_accepted"]
+    assert [r["order"] for r in app._refine_kept()] == [2, 3]
+
+    # Asked for, the refined match is taken -- for the ones asked about.
+    app._refine_take_kept(orders={3})
+    assert _pump(app, lambda: not by[3].get("_s4_accepted"))
+    assert by[3]["segments"][-1][1] == pytest.approx(7.7)
+    assert by[3]["_bg_note"] == "took the refined match — check again"
+    assert by[2]["segments"] == [(5.0, 5.5)] and by[2]["_s4_accepted"]
+    assert [r["order"] for r in app._refine_kept()] == [2]
+
+
+def test_a_first_match_is_remembered_as_the_matcher_made_it(media):
+    app = _make_app()
+    app.results = [_row(1, 1.0, 2.5, media, status="provisional",
+                        _prov_segs=[(1.0, 2.5)])]
+    app._bg_apply_batch([_row(1, 1.1, 2.2, media)])
+    assert app.results[0]["_match_segs"] == [[1.1, 2.2]]
+
+
+def test_matching_again_offers_only_what_changed_and_was_not_hand_trimmed(media, monkeypatch):
+    import refine
+    stream = _Stream(monkeypatch)
+    app = _make_app()
+    app._assembly = _View()
+    app.pulls = [_pull(1, 1.0, 2.5, "we walked the ridge"),
+                 _pull(2, 5.0, 6.0, "then quiet"),
+                 _pull(3, 7.0, 8.0, "and on")]
+    app.results = [_row(1, 1.0, 2.5, media), _row(2, 5.0, 6.0, media), _row(3, 7.0, 8.0, media)]
+    app._refine_resume()
+    assert _pump(app, lambda: bool(stream.sizes))
+    assert _finish(app, stream, [
+        _word("we", 1.1, 1.2), _word("walked", 1.3, 1.6), _word("the", 1.7, 1.8),
+        _word("ridge", 1.9, 2.4), _word("then", 5.2, 5.3), _word("quiet", 5.4, 5.8),
+        _word("and", 7.2, 7.3), _word("on", 7.4, 7.7)])
+    by = {r["order"]: r for r in app.results}
+    good = {o: [tuple(s) for s in by[o]["segments"]] for o in by}
+    asked = []
+    monkeypatch.setattr(refine.messagebox, "showinfo", lambda *a, **k: asked.append(a[1]))
+    monkeypatch.setattr(refine.messagebox, "askyesno",
+                        lambda *a, **k: asked.append(a[1]) or True)
+    # Nothing to do when the cut is what the script gives.
+    app._refine_match_again()
+    assert _pump(app, lambda: bool(asked)) and "already has the match" in asked[0]
+    # One pull accepted on an older cut, one trimmed by hand since it was matched.
+    by[1].update(segments=[(1.4, 2.4)], _s4_accepted=True)
+    by[1].pop("_match_segs")
+    by[2].update(segments=[(5.3, 5.8)], _s4_accepted=True)
+    del asked[:]
+    app._refine_match_again()
+    assert _pump(app, lambda: bool(asked))
+    assert asked[0].startswith("1 pull matches differently now")
+    assert "1 pull trimmed by hand is left as it is" in asked[0]
+    assert [tuple(s) for s in by[1]["segments"]] == good[1] and not by[1]["_s4_accepted"]
+    assert by[2]["segments"] == [(5.3, 5.8)] and by[2]["_s4_accepted"]
+    assert [tuple(s) for s in by[3]["segments"]] == good[3]

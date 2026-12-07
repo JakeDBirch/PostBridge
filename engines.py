@@ -2698,7 +2698,21 @@ def _normalize_for_match(text):
     return text
 
 
-def fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5):
+# How far outside a pull's script timecodes its quote is looked for before
+# the rest of the recording is: the timecodes are whole seconds.
+NEAR_TC_SECS = 5.0
+
+
+def quote_span_limit(quote_text, tc_span=0.0):
+    """The longest stretch of tape a quote can reasonably cover, in seconds:
+    three times its script timecodes' span, or three times its words read
+    slowly, and never under half a minute.  A match spread wider than this
+    is not the quote said once: it is its words found here and there."""
+    n = len(re.findall(r"[a-z']+", (quote_text or "").lower()))
+    return max(30.0, 3.0 * max(float(tc_span or 0.0), n / 2.0))
+
+
+def fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5, max_span_s=None):
     """Find where ``quote_text`` lives inside ``transcript`` (a list of
     word dicts) using fuzzy word-sequence matching.  Returns
     ``(start_s, end_s, confidence, matched_word_dicts)`` or ``None`` if
@@ -2713,6 +2727,13 @@ def fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5):
     the matched region for the match to count.  0.5 means "at least
     half the words line up" — tight enough to avoid false positives,
     loose enough to handle script paraphrasing.
+
+    ``max_span_s`` keeps the match in one place: only the matching words
+    within that many seconds of each other count, the densest such stretch
+    winning.  Without it the match ran from the first matching word to the
+    last wherever they were, so a quote half-heard at its own timecodes was
+    "found" by picking its other words up minutes away, and the pull was
+    cut from slivers of all of them.
     """
     if not quote_text or not transcript:
         return None
@@ -2739,8 +2760,10 @@ def fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5):
         raw = _normalize_for_match((w.get("word") or "").lower())
         for tok in re.findall(r"[a-z']+", raw):
             clean.append((tok, w))
-    if len(clean) < len(target):
+    if not clean:
         return None
+    # (Fewer words than the quote is no reason to give up: a quote half in a
+    # window is half there, not absent.)
     clean_words = [c[0] for c in clean]
 
     # difflib finds the longest contiguous block of matches; combined matches
@@ -2750,6 +2773,20 @@ def fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5):
     blocks = [b for b in sm.get_matching_blocks() if b.size > 0]
     if not blocks:
         return None
+    if max_span_s:
+        # The densest run of matching words that fits in max_span_s.
+        blocks.sort(key=lambda b: b.b)
+        t0 = [float(clean[b.b][1].get("start", 0.0)) for b in blocks]
+        t1 = [float(clean[b.b + b.size - 1][1].get("end", 0.0)) for b in blocks]
+        best, best_n, j, n = (0, 0), 0, 0, 0
+        for i in range(len(blocks)):
+            n += blocks[i].size
+            while t1[i] - t0[j] > max_span_s and j < i:
+                n -= blocks[j].size
+                j += 1
+            if n > best_n:
+                best, best_n = (j, i), n
+        blocks = blocks[best[0]:best[1] + 1]
     matched_words = sum(b.size for b in blocks)
     ratio = matched_words / float(len(target))
     if ratio < min_ratio:
@@ -2935,7 +2972,8 @@ def reconcile_pull_from_session(pull, session_data):
         # quote by its words alone.  Tolerates script vs. Whisper wording
         # drift (filler words, contractions, light paraphrasing).
         quote_text = pull.get("quote_text") or ""
-        fb = fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5)
+        fb = fuzzy_locate_quote(transcript, quote_text, min_ratio=0.5,
+                                max_span_s=quote_span_limit(quote_text, out_s - in_s))
         if fb is not None:
             fb_start, fb_end, ratio, matched_dicts = fb
             overlapping = matched_dicts
@@ -2981,9 +3019,31 @@ def reconcile_pull_from_session(pull, session_data):
             local_fit = fuzzy_locate_quote(
                 overlapping, quote_text_probe, min_ratio=0.0)
             local_ratio = local_fit[2] if local_fit else 0.0
+            limit = quote_span_limit(quote_text_probe, out_s - in_s)
+            # First, right beside where the script says.  Its timecodes are
+            # whole seconds, so the quote's first or last words are often
+            # just outside them: more of the quote is found by looking a few
+            # seconds wider.  That is the right place with its edges out by
+            # a word, not the wrong audio -- and those words used to be cut
+            # off, or the whole recording searched for them.
+            near = [w for w in transcript if not w.get("break")
+                    and float(w.get("end", 0.0)) >= in_s - NEAR_TC_SECS
+                    and float(w.get("start", 0.0)) <= out_s + NEAR_TC_SECS]
+            near_fit = fuzzy_locate_quote(near, quote_text_probe,
+                                          min_ratio=0.5, max_span_s=limit)
+            if near_fit is not None and near_fit[2] > local_ratio + 1e-9:
+                fb_start, fb_end, ratio, matched_dicts = near_fit
+                overlapping = matched_dicts
+                result["_diag"] = (
+                    "the quote runs past the script's timecodes "
+                    "[{:.1f},{:.1f}]: matched it at [{:.1f},{:.1f}] "
+                    "({:.0%} of its words)".format(in_s, out_s, fb_start,
+                                                   fb_end, ratio))
+                in_s, out_s = fb_start, fb_end
+                local_ratio = ratio
             if local_ratio < LOCAL_OK:
                 global_fit = fuzzy_locate_quote(
-                    transcript, quote_text_probe, min_ratio=0.5)
+                    transcript, quote_text_probe, min_ratio=0.5, max_span_s=limit)
                 if (global_fit is not None
                         and global_fit[2] >= local_ratio + MARGIN):
                     fb_start, fb_end, ratio, matched_dicts = global_fit

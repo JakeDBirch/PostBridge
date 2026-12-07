@@ -3642,6 +3642,10 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         cur.update(fresh)
         cur.update(keep)
         cur["_bg_matched"] = True
+        # The cut as the matcher made it: what tells an accepted row that
+        # was never touched from one trimmed by hand, when a better match
+        # arrives later (refine._refine_merge_row).
+        cur["_match_segs"] = [list(s) for s in cur.get("segments") or []]
         if accepted:
             cur["_s4_accepted"] = False
             cur["_bg_note"] = ("real match arrived after you accepted the "

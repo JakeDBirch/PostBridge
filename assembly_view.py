@@ -1770,6 +1770,9 @@ class AssemblyWindow(object):
             live=lambda: self.refine_key.lbl.cget("text"))
         cmd(m, "Model and progress…", "",
             lambda: self.show_palette_at("TRANSCRIPT"))
+        m.add_separator()
+        # For a cut made before the matcher was put right, or left on a draft.
+        cmd(m, "Match the script again…", "", self.match_again)
 
         m = menu("Help")
         cmd(m, "Mouse and speakers…", "",
@@ -2319,6 +2322,13 @@ class AssemblyWindow(object):
             self.cov_key.set_on(bool(found))
         except tk.TclError:
             pass
+
+    def match_again(self):
+        """Match every pull against the transcripts as they stand now and
+        offer the ones that come out differently."""
+        fn = getattr(self.app, "_refine_match_again", None)
+        if fn is not None:
+            fn()
 
     def _refine_again(self):
         """The TRANSCRIPT panel's button: start a pass, or cancel the one running."""
