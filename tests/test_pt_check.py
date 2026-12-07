@@ -192,6 +192,23 @@ def test_a_clip_from_the_wrong_file_is_caught(tmp_path, aaf):
     assert "sent guest.wav, Pro Tools has other take.wav-01" in text
 
 
+def test_a_second_microphone_deleted_since_is_not_the_wrong_file(tmp_path):
+    """Two microphones of one conversation are cut at the same places.  With
+    the silent one's track deleted in Pro Tools, the other's clips sit on
+    exactly the stretches it was sent for: that is what was asked for, not
+    Pro Tools linking the wrong file."""
+    out = str(tmp_path / "cut.aaf")
+    results = [_pull(1, [(1.0, 2.0), (2.5, 4.0)]), _pull(2, [(5.0, 6.0)])]
+    engines.build_aaf(results, {"GUEST": [_wav(tmp_path), _wav(tmp_path, "host.wav")]},
+                      {}, [], "cut", 0.5, seq_sr=S, out_path=out, fade_secs=0.010)
+    assert {s.source for s in pt_check.read_aaf_clips(out)} == {"guest.wav", "host.wav"}
+    rep = pt_check.check_import(out, _imported(tmp_path))      # guest.wav's clips only
+    assert not rep.wrong
+    assert {(s.source, s.status) for s in rep.sent} == {
+        ("guest.wav", pt_check.OK), ("host.wav", pt_check.GONE)}
+    assert rep.absent_sources == ["host.wav"]
+
+
 def test_a_clip_renamed_in_pro_tools_is_still_its_source(tmp_path, aaf):
     clips = [("guest.wav-01", 0, 1.0, 1.0),
              ("Cold open", 0, 2.5, 1.5),          # renamed, same file

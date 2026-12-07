@@ -10,7 +10,10 @@ says, for each AAF clip, what became of it:
     EDITED   the same source is there over part of that stretch: trimmed
              or split since the import
     WRONG    nothing of that source is there, but a clip of ANOTHER source
-             sits on exactly that stretch -- Pro Tools linked the wrong file
+             sits on exactly that stretch -- Pro Tools linked the wrong file.
+             Not when the AAF itself sent that other source over the same
+             stretch: two microphones of one conversation are cut alike,
+             and one of them deleted since is GONE, not WRONG
     GONE     nothing of it is there: deleted since, or never came in
 
 Only WRONG, and a source with nothing in the session at all, are trouble;
@@ -270,6 +273,16 @@ def check_import(aaf_path, ptx_path):
         "utf-8", "replace") in plain.lower()
     by = _placed(session, {_stem(s.source) for s in rep.sent})
     every = [(a, b, name, st) for st, rs in by.items() for a, b, name in rs]
+    # What the AAF asked for, by source: a clip of another source on a
+    # stretch is the wrong file only if the AAF did not send it there.
+    asked = {}
+    for s in rep.sent:
+        asked.setdefault(_stem(s.source), []).append(
+            (s.src_start, s.src_start + s.length))
+
+    def _sent_there(stem, a, b):
+        return any(abs(x - a) <= TOL and abs(y - b) <= TOL
+                   for x, y in asked.get(stem, ()))
     seen_sources = {}
     for s in rep.sent:
         st = _stem(s.source)
@@ -283,7 +296,8 @@ def check_import(aaf_path, ptx_path):
         else:
             other = next((name for x, y, name, o in every
                           if o != st and abs(x - a) <= TOL
-                          and abs(y - b) <= TOL), "")
+                          and abs(y - b) <= TOL
+                          and not _sent_there(o, a, b)), "")
             if other:
                 s.status, s.found = WRONG, other
             else:
