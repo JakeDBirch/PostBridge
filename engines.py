@@ -5130,7 +5130,7 @@ def build_xml(results, int_assets, vo_bins, parts, seq_name, gap_secs,
                         first = fid not in defined
                         if first: defined.add(fid)
                         clip_pos[("v", slot+1)] += 1
-                        _sh = f2fr(res_start(res, vp), fps)
+                        _sh = max(-seg_in_fr, f2fr(res_start(res, vp), fps))
                         ci = _make_clipitem(cid, fid, vp, sf, ef,
                                             seg_in_fr + _sh, seg_out_fr + _sh, fps,
                                             True, first, seq_w, seq_h, seq_sr,
@@ -5146,7 +5146,7 @@ def build_xml(results, int_assets, vo_bins, parts, seq_name, gap_secs,
                         first = fid not in defined
                         if first: defined.add(fid)
                         clip_pos[("a", slot+1)] += 1
-                        _sh = f2fr(res_start(res, ap), fps)
+                        _sh = max(-seg_in_fr, f2fr(res_start(res, ap), fps))
                         ci = _make_clipitem(cid, fid, ap, sf, ef,
                                             seg_in_fr + _sh, seg_out_fr + _sh, fps,
                                             False, first, seq_w, seq_h, seq_sr,
@@ -6143,13 +6143,133 @@ def _matched_files(res):
 
 
 def res_start(res, path):
-    """How far into *path* this pull's own time zero sits (see span_of).
-    res["_starts"] is {span_key(path): seconds}, put there by the app's
-    export-input collection for a recording shared between tokens."""
+    """How far into *path* this pull's own time zero sits (see span_of):
+    time in the file = time in the pull + this.  res["_starts"] is
+    {span_key(path): seconds}, put there by the app's export-input
+    collection -- for a recording shared between tokens, and for a pull
+    matched in other audio than the file it is cut from (decode_lag), where
+    it can be a few hundredths of a second either way."""
     try:
-        return max(0.0, float((res.get("_starts") or {}).get(span_key(path)) or 0.0))
+        return float((res.get("_starts") or {}).get(span_key(path)) or 0.0)
     except (TypeError, ValueError):
         return 0.0
+
+
+# ── A pull matched in other audio than the file it is cut from ───────────────
+# A Pull Quotes session can be made from copies of the recordings -- the
+# writer's MP3s of them -- and its transcript is then on the copy's clock.
+# An MP3 or AAC copy starts a few hundredths of a second late (the encoder's
+# lead-in), so every cut made from that transcript lands that much late in
+# the real file: the start of each pull clipped, a sliver of the next word
+# on its end.
+
+_LAG_SR = 16000
+
+
+def _lag_decode(path, start, dur):
+    import numpy as np
+    cmd = _ffmpeg_cmd() + ["-v", "quiet", "-ss", "{:.3f}".format(max(0.0, start)),
+                           "-t", "{:.3f}".format(dur), "-i", path, "-vn",
+                           "-ar", str(_LAG_SR), "-ac", "1", "-f", "f32le", "-"]
+    r = _run(cmd, capture_output=True, timeout=120)
+    return np.frombuffer(r.stdout or b"", dtype=np.float32)
+
+
+def decode_lag(ref_path, path, times, win=8.0, search=1.5):
+    """How far *path* runs from *ref_path*, in seconds: what is heard at
+    time t in the reference is heard at t + lag in *path*.  None when the
+    two cannot be lined up (different audio, or too little to go on).
+
+    Measured at each of *times* (seconds in the reference: where pulls are,
+    so there is speech) by sliding *win* seconds of the reference along
+    *path*; at least two of them must agree to within 3 ms.
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    found = []
+    for t in list(times)[:6]:
+        t = float(t)
+        lead = min(search, t)
+        try:
+            ref = _lag_decode(ref_path, t, win)
+            wide = _lag_decode(path, t - lead, win + lead + search)
+        except Exception:
+            continue
+        if len(ref) < _LAG_SR * 2 or len(wide) <= len(ref):
+            continue
+        a = ref - ref.mean()
+        b = wide - wide.mean()
+        na = float(np.linalg.norm(a))
+        if na < 1e-6:
+            continue
+        size = 1 << (len(a) + len(b) - 1).bit_length()
+        corr = np.fft.irfft(np.fft.rfft(b, size) * np.conj(np.fft.rfft(a, size)), size)
+        corr = corr[:len(b) - len(a) + 1]
+        c2 = np.cumsum(np.concatenate([[0.0], b.astype(np.float64) ** 2]))
+        en = np.sqrt(np.maximum(c2[len(a):] - c2[:-len(a)], 1e-12))[:len(corr)]
+        norm = corr / (en * na)
+        k = int(np.argmax(norm))
+        if float(norm[k]) >= 0.5:
+            found.append(k / float(_LAG_SR) - lead)
+    if len(found) < 2:
+        return None
+    found.sort()
+    mid = found[len(found) // 2]
+    near = [f for f in found if abs(f - mid) <= 0.003]
+    if len(near) < 2:
+        return None
+    return round(sum(near) / len(near), 4)
+
+
+def export_decode_lags(rows, int_assets, memo):
+    """({token: seconds its files run from the audio its pulls were matched
+    in}, {token: a line saying so}) for the tokens matched in something
+    other than their own files or a mix of them.  *memo* remembers each
+    pair of files measured, so it is done once; a lag under 2 ms is none."""
+    def _stamp(p):
+        try:
+            st = os.stat(p)
+            return (os.path.normcase(os.path.abspath(p)), st.st_size, int(st.st_mtime))
+        except OSError:
+            return None
+    by_tok = {}
+    for r in rows:
+        if not r.get("is_vo") and r.get("segments") and r.get("source_audio"):
+            by_tok.setdefault(r.get("token", ""), []).append(r)
+    lags, notes = {}, {}
+    for tok, mine in by_tok.items():
+        srcs = {}
+        for r in mine:
+            srcs[r["source_audio"]] = srcs.get(r["source_audio"], 0) + 1
+        src = max(srcs, key=srcs.get)
+        paths = [p for p in (int_assets or {}).get(tok, []) if p and not is_video(p)]             or [p for p in (int_assets or {}).get(tok, []) if p]
+        if (not paths or _is_cached_mix_path(src) or _is_temp_mix_path(src)
+                or span_key(src) in {span_key(p) for p in paths}):
+            continue                    # matched in its own files: one clock
+        a = _stamp(src)
+        if a is None:
+            continue
+        mine = [r for r in mine if r["source_audio"] == src]
+        times = [float(r["segments"][0][0]) for r in mine[::max(1, len(mine) // 5)]]
+        lag = None
+        for p in paths:
+            b = _stamp(p)
+            if b is None:
+                continue
+            if (a, b) not in memo:
+                memo[(a, b)] = decode_lag(src, p, times)
+            if memo[(a, b)] is not None:
+                lag = memo[(a, b)]
+                break                   # the token's files are one session
+        if lag is not None and abs(lag) >= 0.002:
+            lags[tok] = lag
+            notes[tok] = ("{} was matched in {}, which runs {:.0f} ms {} its files: "
+                          "corrected in the export".format(
+                              tok, os.path.basename(src), abs(lag) * 1000.0,
+                              "behind" if lag < 0 else "ahead of"))
+    return lags, notes
 
 
 def tokens_short_of_their_match(results, int_assets, spans=None):
@@ -6778,13 +6898,13 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
             # TOKEN_2, which collided with a real token named ADAM_2.
             for gi, gp in enumerate(guest_paths):
                 track_name = track if gi == 0 else "{} ({})".format(track, gi + 1)
-                slots.append((gp, st_sa, dur_sa, src_in + _shift.get(gp, 0),
+                slots.append((gp, st_sa, dur_sa, max(0, src_in + _shift.get(gp, 0)),
                               track_name))
                 slot_orders.append(res["order"])
                 slot_fades.append(fd)
             # All host-named files → shared JORDAN track
             for hp in host_paths:
-                slots.append((hp, st_sa, dur_sa, src_in + _shift.get(hp, 0),
+                slots.append((hp, st_sa, dur_sa, max(0, src_in + _shift.get(hp, 0)),
                               HOST_NAME.upper()))
                 slot_orders.append(res["order"])
                 slot_fades.append(fd)

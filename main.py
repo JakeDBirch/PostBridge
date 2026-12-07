@@ -10427,6 +10427,29 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             if _sp:
                 r["_starts"] = {k: v[0] for k, v in _sp.items() if v[0] > 0}
 
+        # ── Matched in other audio than the files being cut ───────────────
+        # A token whose transcript came from copies of its recordings (a
+        # Pull Quotes session made from MP3s of them) is on the copies'
+        # clock: its files are cut that much earlier or later.
+        _lags, _notes = engines.export_decode_lags(
+            edited, int_assets, self.__dict__.setdefault("_decode_lags", {}))
+        _said = self.__dict__.setdefault("_decode_lag_notes", {})
+        for _tok, _note in _notes.items():
+            if _said.get(_tok) != _note:
+                _said[_tok] = _note
+                try:                    # said once, in the run log
+                    self._log_line("  " + _note, INFO)
+                except Exception:
+                    pass
+        for r in edited:
+            _lag = 0.0 if r.get("is_vo") else _lags.get(r.get("token", ""), 0.0)
+            if _lag:
+                _st = dict(r.get("_starts") or {})
+                for _p in r.get("_export_paths") or int_assets.get(r.get("token", ""), []):
+                    _k = engines.span_key(_p)
+                    _st[_k] = _st.get(_k, 0.0) + _lag
+                r["_starts"] = _st
+
         try:
             vo_bin_data = {pi: vb for pi, vb in self.vo_bins.items()}
         except Exception:
