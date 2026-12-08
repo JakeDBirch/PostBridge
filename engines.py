@@ -6937,6 +6937,18 @@ def repoint_aaf(aaf_path):
     return done, missing
 
 
+def aaf_audio_beside(aaf_path):
+    """True when a "... Audio Files" folder sits beside the AAF: it may be
+    one of this app's exports, and worth reading for dead links."""
+    here = os.path.dirname(os.path.abspath(aaf_path))
+    try:
+        return any(d.endswith(" Audio Files")
+                   and os.path.isdir(os.path.join(here, d))
+                   for d in os.listdir(here))
+    except OSError:
+        return False
+
+
 def repoint_aafs_under(root, depth=5):
     """repoint_aaf for every export under *root*: each AAF with its
     "<name> Audio Files" folder beside it.  [(aaf, repointed)] for those a

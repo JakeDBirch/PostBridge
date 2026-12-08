@@ -96,3 +96,29 @@ def test_every_export_under_an_episode_is_found(tmp_path):
         "Ep 14 (AUTO).aaf", "pull 3.aaf"]
     assert all(n == 2 for _a, n in found)
     assert engines.repoint_aafs_under(str(new)) == []
+
+
+def test_opening_the_aaf_itself_repairs_it_and_says_so(tmp_path, monkeypatch):
+    """Not only through its episode: the AAF opened on its own."""
+    import aaf_workflow
+    old = tmp_path / "a"
+    old.mkdir()
+    _export(str(old))
+    new = tmp_path / "b"
+    old.rename(new)
+    aaf = str(new / "Ep 14 (AUTO).aaf")
+    said = []
+    monkeypatch.setattr(aaf_workflow.messagebox, "showinfo",
+                        lambda title, msg, **k: said.append((title, msg)))
+
+    aaf_workflow.AafWorkflowMixin._aaf_repoint(object(), aaf)
+
+    assert all(os.path.isfile(p) for p in _links(aaf))
+    assert len(said) == 1 and "2 audio links" in said[0][1]
+    # Nothing to repair, nothing said; and an AAF with no audio folder
+    # beside it (one from Pro Tools) is not even read.
+    aaf_workflow.AafWorkflowMixin._aaf_repoint(object(), aaf)
+    assert len(said) == 1
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    assert not engines.aaf_audio_beside(str(lone / "session.aaf"))

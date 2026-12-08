@@ -358,6 +358,25 @@ class AafWorkflowMixin:
         except tk.TclError:
             pass
 
+    def _aaf_repoint(self, path):
+        """An AAF this app exported names its audio by full path: opened
+        from a folder renamed or moved since, its links are pointed at the
+        audio still beside it, and the screen says so."""
+        try:
+            if not engines.aaf_audio_beside(path):
+                return
+            fixed, _missing = engines.repoint_aaf(path)
+        except Exception as e:
+            print("AAF links: couldn't check {}: {}".format(path, e))
+            return
+        if fixed:
+            messagebox.showinfo(
+                "AAF links repaired",
+                "{} audio link{} in “{}” pointed at a folder that has "
+                "been renamed or moved.\n\nThey now point at the audio beside "
+                "the AAF, so Pro Tools will find it.".format(
+                    fixed, "" if fixed == 1 else "s", os.path.basename(path)))
+
     def _aaf_load(self, path):
         def _clear_pending_restore():
             # _open_session arms these for THIS load.  If the load fails
@@ -373,6 +392,7 @@ class AafWorkflowMixin:
         if not path or not os.path.isfile(path):
             _clear_pending_restore()
             return
+        self._aaf_repoint(path)
         self._aaf_s1_status("Parsing AAF\u2026", SUB)
         self.update_idletasks()
         try:
