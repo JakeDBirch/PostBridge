@@ -2,6 +2,13 @@
 
 ---
 
+## December 8, 2026
+
+### Playback: no stutter while a transcription pass runs
+- A transcription pass could hold playback's audio up for 50–90 ms at a time, and the sound stuttered (at any speed). When playback sees its audio arriving late it now switches to a deeper device buffer (about 0.45 s in place of 0.19 s) and carries on from the same moment, with one short gap as it switches.
+- While the deeper buffer is in use, a speed change or an edit made during playback is heard about a quarter of a second later than usual. Playback goes back to the normal buffer on the next play once two minutes have passed with no late audio.
+- This applies to the Assembly track, its source view and the per-pull editor.
+
 ## December 4, 2026
 
 ### Assembly: a menu bar, and the palette out of the way
