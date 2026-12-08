@@ -62,6 +62,7 @@ class EpisodeWorkflowMixin:
             except Exception as e:
                 messagebox.showerror("Save episode failed", str(e))
         self.workflow = "episode"
+        self._ep_links_note = None
         self._ep_view()
         self._mark_saved()
         self._ep_repoint_aafs()
@@ -78,15 +79,53 @@ class EpisodeWorkflowMixin:
         def _work():
             try:
                 import engines
-                for aaf, n in engines.repoint_aafs_under(root):
-                    print("AAF links: {} — {} link{} now point{} at this "
-                          "folder.".format(os.path.basename(aaf), n,
-                                           "" if n == 1 else "s",
-                                           "s" if n == 1 else ""))
+                fixed = engines.repoint_aafs_under(root)
             except Exception as e:
                 print("AAF links: check failed: {}".format(e))
+                return
+            for aaf, n in fixed:
+                print("AAF links: {} — {} link{} now point{} at this "
+                      "folder.".format(os.path.basename(aaf), n,
+                                       "" if n == 1 else "s",
+                                       "s" if n == 1 else ""))
+            if fixed:
+                self._ui(lambda: self._ep_links_repaired(root, fixed))
 
         threading.Thread(target=_work, daemon=True).start()
+
+    def _ep_links_repaired(self, root, fixed):
+        """Say on the episode page which exports were put right.  It stays
+        there, and comes back with the page, until another episode opens."""
+        if (getattr(self, "_ep", None) or {}).get("root") != root:
+            return                        # another episode is open by now
+        names = [os.path.basename(a) for a, _n in fixed]
+        if len(fixed) == 1:
+            n = fixed[0][1]
+            what = "{} audio link{} in “{}”".format(
+                n, "" if n == 1 else "s", names[0])
+            it = "It"
+        else:
+            what = "the audio links in {} exported AAFs ({})".format(
+                len(fixed), ", ".join(names))
+            it = "They"
+        self._ep_links_note = (
+            "Repaired {}: this folder was renamed or moved since the export. "
+            "{} will find the audio in Pro Tools now.".format(what, it))
+        self._ep_links_show()
+
+    def _ep_links_show(self):
+        lbl = getattr(self, "_ep_links_lbl", None)
+        try:
+            if lbl is None or not lbl.winfo_exists():
+                return
+            note = getattr(self, "_ep_links_note", None)
+            if note:
+                lbl.config(text=note)
+                lbl.pack(anchor="w", pady=(0, 8), after=self._ep_summary)
+            else:
+                lbl.pack_forget()
+        except tk.TclError:
+            pass
 
     def _ep_save(self, prompt=False):
         ep = getattr(self, "_ep", None)
@@ -362,6 +401,11 @@ class EpisodeWorkflowMixin:
         self._ep_summary = tk.Label(self.body, text=self._ep_summary_text(),
                                     font=FB, bg=BG, fg=SUB)
         self._ep_summary.pack(anchor="w", pady=(2, 8))
+        # Exported AAFs whose links were just repaired (_ep_repoint_aafs).
+        self._ep_links_lbl = tk.Label(self.body, text="", font=FB, bg=BG,
+                                      fg=INFO, justify="left", anchor="w",
+                                      wraplength=900)
+        self._ep_links_show()
 
         sf = self._scroll_frame(self.body)
         self._ep_canvas = self._last_scroll_canvas     # for _ep_redraw

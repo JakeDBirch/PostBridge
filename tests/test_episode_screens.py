@@ -872,3 +872,35 @@ def test_export_screen_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
     assert _answer("came in from the right files"), out.cget("text")
     assert app.out_path.get() == str(moved / "cut.aaf")
     assert not app._errors, "\n".join(app._errors)
+
+
+def test_opening_an_episode_says_which_aaf_links_it_repaired(app, tmp_path):
+    """An AAF names its audio by full path, so a renamed episode folder left
+    it finding nothing in Pro Tools.  Opening the episode repairs the links
+    -- and says so on the page, rather than only in the log."""
+    pytest.importorskip("aaf2")
+    from test_aaf_repoint import _export, _links
+    old = tmp_path / "261215_GF_14_"
+    (old / "AAF").mkdir(parents=True)
+    _export(str(old / "AAF"))
+    path = EP.save(EP.new_episode(str(old)))
+    new = tmp_path / "261215_GF_14_JesseJames"
+    old.rename(new)
+    path = os.path.join(str(new), os.path.basename(path))
+
+    app._open_session(path)
+    assert _wait(app, lambda: bool(getattr(app, "_ep_links_note", None))), \
+        "no notice"
+    note = app._ep_links_lbl.cget("text")
+    assert "Repaired 2 audio links" in note and "Ep 14 (AUTO).aaf" in note
+    assert app._ep_links_lbl.winfo_manager() == "pack"
+    assert all(os.path.isfile(p)
+               for p in _links(str(new / "AAF" / "Ep 14 (AUTO).aaf")))
+
+    # It comes back with the page, and goes when the episode is reopened
+    # with nothing left to repair.
+    app._ep_view(); _pump(app, 3)
+    assert "Repaired" in app._ep_links_lbl.cget("text")
+    app._open_session(path); _pump(app, 20)
+    assert app._ep_links_lbl.winfo_manager() == ""
+    assert not app._errors, "\n".join(app._errors)
