@@ -604,3 +604,25 @@ def test_step_4_and_the_assembly_hear_when_a_line_drops_out():
         top.destroy()
     finally:
         root.destroy()
+
+
+def test_a_pull_with_no_recording_is_reported_not_looked_up():
+    """A row can carry its lines and no recording.  Asking for the
+    transcript of no file raised, and the whole check failed on every
+    pass ("Coverage check failed: ... not NoneType")."""
+    blocks = _blocks(_P1, "", _P2, "", _P3)
+    rd = Read().say(_P1).pause(1.0).say(_P2).pause(1.0).say(_P3).pause(10.0)
+    rows, _words = _audit_cut(blocks, rd)
+    rows = [dict(r) for r in rows]
+    lost = rows[1]
+    lost["source_audio"] = None
+
+    def words_of(path):
+        assert path, "asked for the transcript of no file"
+        return rd.words
+
+    # Its lines are still said in the tape the other pulls play... but not
+    # by any pull, so they are reported.
+    found = monolog.audit(blocks, rows, words_of)
+    assert [f["order"] for f in found] == [lost["order"]]
+    assert found[0]["why"] == "not found in the recording"

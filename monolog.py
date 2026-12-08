@@ -1167,6 +1167,11 @@ def audit(vo_blocks, rows, words_of, least=4):
         if r.get("_s4_ignored") or r.get("status") == "no_match":
             return []
         path = r.get("source_audio")
+        if not path:
+            # A pull with no recording has no tape to look in; asking for
+            # the transcript of no file raised, and took the whole check
+            # with it.
+            return []
         if path not in cache:
             ws = [w for w in (words_of(path) or []) if not w.get("break")]
             cache[path] = (ws, [(w["start"] + w["end"]) / 2.0 for w in ws])
