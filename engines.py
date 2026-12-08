@@ -4722,6 +4722,109 @@ def pair_takes(paths):
         takes.append((vp, ap))
     return takes
 
+# ── Video Premiere cannot open ───────────────────────────────────────────────
+# Premiere has no decoder for these, whatever the container: the import
+# fails with "The importer reported a generic error", and the clip cannot
+# then be relinked to anything but another audio-and-video file.  Web
+# downloads are the usual source (VP9 or AV1 in an .mp4).  The XML is given
+# an H.264 copy instead, made next to the original so it travels with it.
+PREMIERE_UNREADABLE_VIDEO = ("vp8", "vp9", "av1", "theora")
+PREMIERE_COPY_TAG = " (H264)"
+_premiere_copies = {}    # normalised original path -> its H.264 copy
+
+
+def premiere_unreadable(path):
+    """The video codec's name when Premiere cannot open `path`, else None.
+    A probe that got no answer says nothing against the file."""
+    if not path or not is_video(path):
+        return None
+    codec = _probe_codec(path, "v:0", unknown=None)
+    return codec if codec in PREMIERE_UNREADABLE_VIDEO else None
+
+
+def premiere_copy_path(path):
+    return os.path.splitext(path)[0] + PREMIERE_COPY_TAG + ".mp4"
+
+
+def premiere_path(path):
+    """The file the XML links for `path`: its H.264 copy when one was made
+    (make_premiere_copies), else the file itself."""
+    if not path:
+        return path
+    return _premiere_copies.get(os.path.normcase(os.path.normpath(path)), path)
+
+
+def make_premiere_copies(paths, progress_cb=None, cancel_event=None):
+    """Make an H.264 copy of every video in `paths` that Premiere cannot
+    open, and have the XML builders link the copy.  Same frames, same
+    length, same sound, so every in and out point still holds.
+
+    Returns (made, failed): {original: copy} and [(original, reason)].  A
+    copy already there and newer than its original is used as it is."""
+    made, failed = {}, []
+    for src in sorted({p for p in (paths or []) if p}):
+        key = os.path.normcase(os.path.normpath(src))
+        codec = premiere_unreadable(src)
+        if not codec:
+            _premiere_copies.pop(key, None)
+            continue
+        dst = premiere_copy_path(src)
+        try:
+            fresh = (os.path.isfile(dst)
+                     and os.path.getmtime(dst) >= os.path.getmtime(src)
+                     and _probe_codec(dst, "v:0", unknown=None) == "h264")
+        except OSError:
+            fresh = False
+        if not fresh:
+            if cancel_event is not None and cancel_event.is_set():
+                raise BuildCancelled()
+            if progress_cb:
+                progress_cb("Premiere can't open {} video: making an H.264 "
+                            "copy of {}\u2026".format(
+                                codec.upper(), os.path.basename(src)))
+            part = os.path.splitext(dst)[0] + ".part.mp4"
+            acodec = _probe_codec(src, "a:0", unknown="")
+            cmd = _ffmpeg_cmd() + [
+                "-y", "-v", "error", "-i", src,
+                "-map", "0:v:0", "-map", "0:a?",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+                "-pix_fmt", "yuv420p"]
+            cmd += (["-c:a", "copy"] if acodec == "aac"
+                    else ["-c:a", "aac", "-b:a", "256k"])
+            cmd += ["-movflags", "+faststart", part]
+            dur = _probe_duration(src) or 0
+            try:
+                r = _run(cmd, capture_output=True,
+                         timeout=max(900, int(dur * 6)))
+                why = "" if r.returncode == 0 else (
+                    (r.stderr or b"").decode(errors="replace").strip()
+                    .splitlines() or ["ffmpeg failed"])[-1]
+                if not why:
+                    os.replace(part, dst)
+            except Exception as exc:
+                why = str(exc).splitlines()[0] if str(exc) else repr(exc)
+            if why:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                _premiere_copies.pop(key, None)
+                failed.append((src, "{} video, and the copy could not be "
+                                    "made: {}".format(codec.upper(), why)))
+                continue
+        _premiere_copies[key] = dst
+        made[src] = dst
+    return made, failed
+
+
+def premiere_copy_warning(failed):
+    return ("Premiere cannot open these videos, and PostBridge could not "
+            "make a copy it can.  They are in the XML as they are and will "
+            "fail to import until they are converted to H.264:\n\n"
+            + "\n".join("\u2022 {}  ({})".format(os.path.basename(p), why)
+                        for p, why in failed))
+
+
 def _make_clipitem(cid, fid, filepath, start_fr, end_fr,
                    src_in_fr, src_out_fr, fps,
                    is_video, is_first_use,
@@ -4729,6 +4832,7 @@ def _make_clipitem(cid, fid, filepath, start_fr, end_fr,
                    channels=None, name_prefix="", enabled=True,
                    audio_source_track=None, file_audio_channels=None):
     _ = channels
+    filepath = premiere_path(filepath)
     ci = Element("clipitem", id=cid)
     SubElement(ci, "name").text     = name_prefix + basename(filepath)
     SubElement(ci, "enabled").text  = "TRUE" if enabled else "FALSE"

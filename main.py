@@ -10690,6 +10690,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                     [p for p in all_paths if p])
 
                 _no_channels = []
+                _pm_failed = []
                 if is_aaf:
                     _, skipped = engines.build_aaf(
                         edited, int_assets, vo_bin_data, parts,
@@ -10702,6 +10703,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                         fade_secs=fade_secs)
                     report_path = None
                 else:
+                    _pm_made, _pm_failed = engines.make_premiere_copies(
+                        [p for p in all_paths if p],
+                        progress_cb=_set_status, cancel_event=cancel_evt)
                     _set_status("Building XML…")
                     xmeml, skipped = engines.build_xml(
                         edited, int_assets, vo_bin_data, parts,
@@ -10743,6 +10747,10 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                         messagebox.showwarning(
                             "Audio channels unknown",
                             engines.channels_unknown_warning(_no_channels))
+                    if _pm_failed:
+                        messagebox.showwarning(
+                            "Video Premiere can't open",
+                            engines.premiere_copy_warning(_pm_failed))
                 self._ui(_finish)
 
             except engines.BuildCancelled:

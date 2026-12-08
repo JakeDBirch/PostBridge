@@ -1567,14 +1567,22 @@ class EpisodeWorkflowMixin:
         for name, src in ep["sources"].items():
             for a in src.get("audio", []):
                 by_stem[EP._stem_key(a)] = name
+        # A source's cameras are those of ALL its recordings: a call has a
+        # microphone and a camera per person, and each microphone names
+        # only its own.
+        _src_vids = {}
         for base in getattr(self, "_aaf_sources", []):
             name = by_stem.get(EP._stem_key(base + ".x"))
             if name is None:
                 continue
-            src = ep["sources"][name]
             labels = [data["assignments"].get(base)] + list(
                 data.get("extra_assignments", {}).get(base, []))
-            vids = [EP.rel(ep, by_label[l]) for l in labels if l in by_label]
+            _all = _src_vids.setdefault(name, [])
+            for l in labels:
+                if l in by_label and EP.rel(ep, by_label[l]) not in _all:
+                    _all.append(EP.rel(ep, by_label[l]))
+        for name, vids in _src_vids.items():
+            src = ep["sources"][name]
             if vids:
                 for v in vids:
                     self._ep_ensure_media(ep, v, "video")
@@ -1587,7 +1595,15 @@ class EpisodeWorkflowMixin:
                             other["video"] = [v for v in other.get("video", [])
                                               if v not in vids or v in _both]
                     src["user_made"] = True
-                src["video"] = vids
+                    src["video"] = vids
+        for base in getattr(self, "_aaf_sources", []):
+            name = by_stem.get(EP._stem_key(base + ".x"))
+            if name is None:
+                continue
+            src = ep["sources"][name]
+            labels = [data["assignments"].get(base)] + list(
+                data.get("extra_assignments", {}).get(base, []))
+            vids = [EP.rel(ep, by_label[l]) for l in labels if l in by_label]
             sd = data.get("sync", {}).get(base, {})
             src["aaf_sync"] = {
                 "video":      vids[0] if vids else None,
@@ -1800,6 +1816,14 @@ class EpisodeWorkflowMixin:
         links = ep.setdefault("links", {})
         saved = EP.get_stage(ep, EP.STAGE_AAF)
         if saved and os.path.isfile(saved.get("aaf") or ""):
+            # A setup saved before each microphone of a call got its own
+            # camera has every camera on every microphone: put that right.
+            from parsers import give_each_mic_its_camera
+            _fixed = give_each_mic_its_camera(saved)
+            if _fixed:
+                print("AAF setup: {} source(s) of a shared call now use their "
+                      "own camera instead of every camera of the call.".format(
+                          len(_fixed)))
             self._open_session_data(saved)
             return
         aaf = EP.absp(ep, links.get("aaf"))
@@ -1911,10 +1935,15 @@ class EpisodeWorkflowMixin:
         mix = EP.absp(ep, ep.get("links", {}).get("mix"))
         if mix and os.path.isfile(mix) and mix not in audio_paths:
             audio_paths.append(mix)
-        return {"version": 2, "aaf": os.path.abspath(aaf_path),
-                "video_paths": video_paths, "audio_paths": audio_paths,
-                "assignments": assignments, "slot_counts": slot_counts,
-                "extra_assignments": extra, "sync": sync,
-                "mix_path": mix if mix and os.path.isfile(mix) else "",
-                "track_map": track_map,
-                "grouping": "custom" if any(n > 1 for n in slot_counts.values()) else "by_source"}
+        setup = {"version": 2, "aaf": os.path.abspath(aaf_path),
+                 "video_paths": video_paths, "audio_paths": audio_paths,
+                 "assignments": assignments, "slot_counts": slot_counts,
+                 "extra_assignments": extra, "sync": sync,
+                 "mix_path": mix if mix and os.path.isfile(mix) else "",
+                 "track_map": track_map}
+        # A call's microphones each get their own camera, not all of them.
+        from parsers import give_each_mic_its_camera
+        give_each_mic_its_camera(setup)
+        setup["grouping"] = ("custom" if any(n > 1 for n in slot_counts.values())
+                             else "by_source")
+        return setup

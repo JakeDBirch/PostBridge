@@ -812,6 +812,83 @@ def match_pt_clip_to_media(clip_name, media_paths):
     return best_path if best_score > 0.3 else None
 
 
+NO_VIDEO = "\u2014 no video \u2014"
+
+
+def give_each_mic_its_camera(setup):
+    """In an AAF -> XML setup, undo "every microphone of a call has every
+    camera of the call".
+
+    A source with several recordings and several cameras (a Riverside call:
+    one mic and one camera per person) used to be pre-filled with all of its
+    cameras on each of its recordings.  The recordings play at once, so each
+    one placed the same camera, and a two-way came out as one shot stacked
+    on itself.  Here each recording keeps the camera that is its own by name
+    ("riverside_dawn_raw-audio_0557" and "riverside_dawn_raw-video-cfr_0557").
+    A camera that is nobody's goes to the first recording with none of its
+    own; with no such recording it is left in the pool, unassigned (stacked
+    on someone else's microphone it would be read as that person's second
+    take, not as a second angle).
+
+    Only sources that share one camera list, more than one camera long, and
+    are not synced are touched: a list the user built for one source, or
+    angles synced to it, is theirs.  Changes *setup* in place; returns the
+    sources changed."""
+    assign = setup.setdefault("assignments", {})
+    extra = setup.setdefault("extra_assignments", {})
+    slots = setup.setdefault("slot_counts", {})
+    sync = setup.get("sync") or {}
+    tmap = setup.get("track_map") or {}
+    groups = {}
+    for b, first in assign.items():
+        cams = [c for c in [first] + list(extra.get(b) or [])
+                if c and c != NO_VIDEO]
+        if len(cams) < 2 or len(set(cams)) != len(cams):
+            continue
+        if (sync.get(b) or {}).get("enabled"):
+            continue
+        groups.setdefault(frozenset(cams), []).append((b, cams))
+    changed = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        own = {}
+        for b, cams in members:
+            hit = match_source_to_video(b, cams)
+            if hit and hit not in own.values():
+                own[b] = hit
+        if not own:
+            continue
+        left = [c for c in members[0][1] if c not in own.values()]
+        new = {}
+        for b, cams in members:
+            if b in own:
+                new[b] = [own[b]]
+            else:
+                new[b], left = left, []
+        for b, cams in members:
+            mine = new[b]
+            old_tm = list(tmap.get(b) or [])
+            assign[b] = mine[0] if mine else NO_VIDEO
+            if len(mine) > 1:
+                extra[b] = mine[1:]
+                slots[b] = len(mine)
+            else:
+                extra.pop(b, None)
+                slots.pop(b, None)
+            if old_tm:
+                # Each camera keeps the track it had.
+                tmap[b] = [old_tm[cams.index(c)] for c in mine
+                           if cams.index(c) < len(old_tm)] or old_tm[:1]
+            sd = sync.get(b)
+            if isinstance(sd, dict):
+                for k in ("extra_enabled", "extra_audio_path", "extra_offset"):
+                    if isinstance(sd.get(k), list):
+                        sd[k] = sd[k][:max(0, len(mine) - 1)]
+            changed.append(b)
+    return changed
+
+
 def match_source_to_video(source_base, video_paths):
     """
     Match an AAF source base name to the best video file in the pool.

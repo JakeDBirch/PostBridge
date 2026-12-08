@@ -6229,6 +6229,21 @@ class AafWorkflowMixin:
                         print("Stereo mix: could not measure its position against "
                               "the session clock; placing against the clock (0 ms).")
 
+                # A video Premiere has no decoder for (VP9 / AV1 web
+                # downloads) is linked through an H.264 copy.
+                _pm_made, _pm_failed = engines.make_premiere_copies(
+                    [c["video_path"] for c in clips_with_media
+                     if c.get("video_path")],
+                    progress_cb=lambda _m: self._aaf_build_progress(78, _m))
+                for _src, _dst in sorted(_pm_made.items()):
+                    print("Premiere can't open {} ({} video): the XML links "
+                          "an H.264 copy, {}".format(
+                              os.path.basename(_src),
+                              (engines.premiere_unreadable(_src) or "").upper(),
+                              _dst))
+                for _src, _why in _pm_failed:
+                    print("WARNING: {}: {}".format(os.path.basename(_src), _why))
+
                 self._aaf_build_progress(80, "Building XML\u2026")
                 print("Sequence start timecode: {} ({}) - from AAF".format(
                     engines.secs_to_tc(start_tc, fps, drop_fr)[0],
@@ -6319,6 +6334,10 @@ class AafWorkflowMixin:
                         messagebox.showwarning(
                             "Audio channels unknown",
                             engines.channels_unknown_warning(_no_channels))
+                    if _pm_failed:
+                        messagebox.showwarning(
+                            "Video Premiere can't open",
+                            engines.premiere_copy_warning(_pm_failed))
                     # Surface any clips whose sync offset placed them
                     # outside their media \u2014 clamped (not dropped), but
                     # they need a re-sync.
