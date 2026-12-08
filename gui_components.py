@@ -1,6 +1,8 @@
 import os
 import tkinter as tk
 import re
+import queue
+import sys
 import threading
 import json
 from tkinter import filedialog, messagebox
@@ -734,9 +736,8 @@ class MediaPool(tk.Frame):
                 for fn in sorted(files):
                     if os.path.splitext(fn)[1].lower() in EXTS:
                         paths.append(os.path.join(root, fn))
-            self.after(0, lambda ps=paths: self._alive()
-                       and [self._add(p) for p in ps])
-        threading.Thread(target=_walk, daemon=True).start()
+            return lambda ps=paths: [self._add(p) for p in ps]
+        self._in_background(_walk)
 
     def _add(self, path, twin=False):
         """A row for *path*.  twin=True is a second row for a file already
@@ -985,9 +986,8 @@ class MediaPool(tk.Frame):
         def _fetch_dur(_p=path):
             dk = _get_dur_key(_p)
             if dk is not None:
-                self.after(0, lambda: self._alive()
-                           and self._set_link_group(_p, dk))
-        threading.Thread(target=_fetch_dur, daemon=True).start()
+                return lambda: self._set_link_group(_p, dk)
+        self._in_background(_fetch_dur)
 
     # ── A file under more than one token ──────────────────────────────────
 
@@ -1407,6 +1407,52 @@ class MediaPool(tk.Frame):
             return bool(self.winfo_exists())
         except tk.TclError:
             return False
+
+    # ── Work off the main thread ──────────────────────────────────────────
+    # A worker thread never touches Tk, after() included: called from a
+    # thread it raises unless the app's event loop is running at that very
+    # moment (not yet at startup, not any more at close, never in a test).
+    # The worker hands back what to do with its result, and the pool picks
+    # it up from the main thread.
+
+    def _in_background(self, work):
+        """Run work() on a thread.  If it returns a callable, that is called
+        on the main thread once the work is done -- unless the pool has gone."""
+        if self.__dict__.get("_bg_done") is None:
+            self._bg_done = queue.Queue()
+            self._bg_busy = 0
+            self._bg_watching = False
+
+        def _run():
+            try:
+                then = work()
+            except Exception:
+                then = None
+            self._bg_done.put(then)
+        self._bg_busy += 1
+        threading.Thread(target=_run, daemon=True).start()
+        if not self._bg_watching:
+            self._bg_watching = True
+            self.after(30, self._bg_collect)
+
+    def _bg_collect(self):
+        if not self._alive():
+            return
+        try:
+            while True:
+                then = self._bg_done.get_nowait()
+                self._bg_busy -= 1
+                if then is not None:
+                    try:
+                        then()
+                    except Exception:
+                        self._root().report_callback_exception(*sys.exc_info())
+        except queue.Empty:
+            pass
+        if self._bg_busy > 0:
+            self.after(30, self._bg_collect)
+        else:
+            self._bg_watching = False
 
     def _deferred_sort(self):
         self._sort_scheduled = False
