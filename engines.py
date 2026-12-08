@@ -6872,7 +6872,7 @@ def repoint_aaf(aaf_path):
     stem = os.path.splitext(os.path.basename(aaf_path))[0]
 
     def _beside(name):
-        own = os.path.join(here, stem + " Audio Files", name)
+        own = os.path.join(here, aaf_base_stem(aaf_path) + " Audio Files", name)
         if os.path.isfile(own):
             return own
         try:
@@ -6937,6 +6937,40 @@ def repoint_aaf(aaf_path):
     return done, missing
 
 
+_AAF_VERSION = re.compile(r" v(\d+)$")
+
+
+def aaf_base_stem(path):
+    """An AAF's name without its extension or re-export number:
+    "Ep 14 (AUTO) v3.aaf" -> "Ep 14 (AUTO)"."""
+    return _AAF_VERSION.sub("", os.path.splitext(os.path.basename(path))[0])
+
+
+def fresh_aaf_path(path):
+    """Where to write an AAF so that it is a file Pro Tools has never seen.
+
+    Pro Tools remembers an AAF it has imported by where the file is: a cut
+    exported again over the same file came in as the FIRST export -- the
+    edits made in between were in the AAF and not in the session.  So an
+    export never replaces an AAF: "name.aaf" there already, it is written
+    as "name v2.aaf", then "name v3.aaf".  Returns *path* when nothing is
+    there yet."""
+    if not os.path.exists(path):
+        return path
+    here = os.path.dirname(os.path.abspath(path))
+    base, ext = aaf_base_stem(path), os.path.splitext(path)[1]
+    n = 2
+    try:
+        for name in os.listdir(here):
+            stem, e = os.path.splitext(name)
+            m = _AAF_VERSION.search(stem)
+            if m and e.lower() == ext.lower() and stem[:m.start()] == base:
+                n = max(n, int(m.group(1)) + 1)
+    except OSError:
+        pass
+    return os.path.join(here, "{} v{}{}".format(base, n, ext))
+
+
 def aaf_audio_beside(aaf_path):
     """True when a "... Audio Files" folder sits beside the AAF: it may be
     one of this app's exports, and worth reading for dead links."""
@@ -6963,16 +6997,20 @@ def repoint_aafs_under(root, depth=5):
         for d in dirs:
             if not d.endswith(" Audio Files"):
                 continue
-            aaf = os.path.join(here, d[:-len(" Audio Files")] + ".aaf")
-            if not os.path.isfile(aaf):
-                continue
-            try:
-                n, _missing = repoint_aaf(aaf)
-            except Exception as e:
-                print("AAF links: couldn't check {}: {}".format(aaf, e))
-                continue
-            if n:
-                out.append((aaf, n))
+            # The export of that name, and its re-exports ("name v2.aaf").
+            stem = d[:-len(" Audio Files")]
+            for name in sorted(_files):
+                if not name.lower().endswith(".aaf") \
+                        or aaf_base_stem(name) != stem:
+                    continue
+                aaf = os.path.join(here, name)
+                try:
+                    n, _missing = repoint_aaf(aaf)
+                except Exception as e:
+                    print("AAF links: couldn't check {}: {}".format(aaf, e))
+                    continue
+                if n:
+                    out.append((aaf, n))
     return out
 
 
@@ -7219,7 +7257,9 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
     # Files are named after the SourceMob's UMID (SMPTE ID) — the same
     # convention Premiere/Avid uses — so Pro Tools can resolve them
     # automatically without a manual relink step.
-    aaf_stem    = os.path.splitext(os.path.basename(out_path))[0]
+    # A re-export ("name v2.aaf", see fresh_aaf_path) shares the first one's
+    # folder: the audio is the same, and need not be converted again.
+    aaf_stem    = aaf_base_stem(out_path)
     audio_dir   = os.path.join(os.path.dirname(os.path.abspath(out_path)),
                                aaf_stem + " Audio Files")
     os.makedirs(audio_dir, exist_ok=True)

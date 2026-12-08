@@ -10598,6 +10598,15 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         fmt      = "AAF" if is_aaf else "XML"
         parts    = list(self.parts)
         vo_takes = dict(getattr(self, "_vo_takes_by_part", {}))
+        # An AAF is never written over: Pro Tools brings a re-exported one
+        # in as its first export (engines.fresh_aaf_path).
+        self._export_renamed_from = None
+        if is_aaf:
+            _fresh = engines.fresh_aaf_path(out_path)
+            if _fresh != out_path:
+                self._export_renamed_from = os.path.basename(out_path)
+                out_path = _fresh
+                self.out_path.set(out_path)
 
         # ── Replace step UI with a live progress screen ───────────────────────
         self._clear()
@@ -10800,6 +10809,14 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                      font=FB, bg=SURF, fg=SUB).pack(side="left")
             tk.Label(r, text=val, font=FB, bg=SURF, fg=TEXT).pack(side="left")
         tk.Frame(card, bg=BG, height=8).pack()
+        if fmt == "AAF" and getattr(self, "_export_renamed_from", None):
+            tk.Label(self.body, font=FB, bg=BG, fg=INFO, wraplength=760,
+                     justify="center",
+                     text="Saved as a new file, “{}”: “{}” was already there, "
+                          "and Pro Tools brings a re-exported AAF in as the one "
+                          "it imported before. Import this one.".format(
+                              os.path.basename(self.out_path.get()),
+                              self._export_renamed_from)).pack(pady=(8, 0))
         if fmt == "AAF":
             self._pt_check_row(self.body, self.out_path.get())
         tk.Frame(self.body, bg=BG, height=20).pack()

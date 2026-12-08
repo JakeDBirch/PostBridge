@@ -122,3 +122,34 @@ def test_opening_the_aaf_itself_repairs_it_and_says_so(tmp_path, monkeypatch):
     lone = tmp_path / "lone"
     lone.mkdir()
     assert not engines.aaf_audio_beside(str(lone / "session.aaf"))
+
+
+# ── A re-export is a new file ──────────────────────────────────────────────
+def test_an_export_never_replaces_an_aaf(tmp_path):
+    """Pro Tools brought a re-exported AAF in as the first export of that
+    name: the edits made in between were in the file, not in the session."""
+    first = str(tmp_path / "Ep 14 (AUTO).aaf")
+    assert engines.fresh_aaf_path(first) == first          # nothing there yet
+    open(first, "w").close()
+    second = engines.fresh_aaf_path(first)
+    assert os.path.basename(second) == "Ep 14 (AUTO) v2.aaf"
+    open(second, "w").close()
+    # Whichever of them the export screen still names, the next is v3.
+    assert os.path.basename(engines.fresh_aaf_path(first)) == "Ep 14 (AUTO) v3.aaf"
+    assert os.path.basename(engines.fresh_aaf_path(second)) == "Ep 14 (AUTO) v3.aaf"
+    assert engines.aaf_base_stem(second) == "Ep 14 (AUTO)"
+
+
+def test_a_re_export_is_repaired_with_the_first(tmp_path):
+    old = tmp_path / "a"
+    old.mkdir()
+    first = _export(str(old))
+    import shutil
+    shutil.copy(first, str(old / "Ep 14 (AUTO) v2.aaf"))   # shares the audio
+    new = tmp_path / "b"
+    old.rename(new)
+    found = engines.repoint_aafs_under(str(new))
+    assert sorted(os.path.basename(a) for a, _n in found) == [
+        "Ep 14 (AUTO) v2.aaf", "Ep 14 (AUTO).aaf"]
+    assert all(os.path.isfile(p)
+               for p in _links(str(new / "Ep 14 (AUTO) v2.aaf")))
