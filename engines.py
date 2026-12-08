@@ -4881,6 +4881,33 @@ def _make_clipitem(cid, fid, filepath, start_fr, end_fr,
 
     return ci
 
+EXPORT_RATES = (44100, 48000, 88200, 96000)
+
+
+def rate_label(sr):
+    """48000 -> "48 kHz", 44100 -> "44.1 kHz"."""
+    return "{:g} kHz".format(sr / 1000.0)
+
+
+def media_sample_rate(paths):
+    """The highest sample rate among the audio in *paths*, or None when
+    none of them could be read.  None is the answer to act on: an export
+    that took 44.1 kHz for "couldn't tell" resampled a 48 kHz recording
+    without a word."""
+    best = 0
+    for path in dict.fromkeys(p for p in paths if p):
+        if not os.path.isfile(path) or _is_temp_mix_path(path) \
+                or _is_cached_mix_path(path):
+            continue                  # a 16 kHz transcription mix is no guide
+        for line in (_ffprobe_csv(path, "stream=sample_rate",
+                                  select="a:0") or "").splitlines():
+            try:
+                best = max(best, int(line.strip()))
+            except ValueError:
+                pass
+    return best or None
+
+
 def probe_media_settings(all_paths):
     best_w   = 0
     best_h   = 0

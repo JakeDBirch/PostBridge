@@ -219,3 +219,71 @@ def test_step4_without_focus_lays_every_card_out(tmp_path):
         assert len(kids) == 9
     finally:
         app.destroy()
+
+
+def test_the_export_never_guesses_its_sample_rate(tmp_path, monkeypatch):
+    """An export that could not read the recordings (their folder had been
+    renamed) took 44.1 kHz and resampled a 48 kHz read without a word.  The
+    rate is the recordings' own or one chosen on the export screen."""
+    import time
+    import wave
+    import main
+    import engines
+    tk = pytest.importorskip("tkinter")
+    wav = str(tmp_path / "01MIC1.WAV")
+    with wave.open(wav, "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000)
+        w.writeframes(b"\x00\x00" * 4800)
+    if engines.media_sample_rate([wav]) != 48000:
+        pytest.skip("ffprobe unavailable")
+    assert engines.media_sample_rate([str(tmp_path / "gone.wav")]) is None
+    assert engines.rate_label(44100) == "44.1 kHz"
+
+    app = _app_or_skip()
+    app.withdraw()
+    said = []
+    monkeypatch.setattr(app, "_save_prefs", lambda: None)
+    monkeypatch.setattr(main.messagebox, "showwarning",
+                        lambda title, msg, **k: said.append(title))
+    try:
+        app._prefs.pop("export_sr", None)
+        app.workflow = "script_session"
+        app.results = [{"order": 1, "is_vo": True, "status": "ok",
+                        "source_audio": wav, "segments": [(0.0, 0.1)]}]
+        app._step5()
+
+        def _note():
+            for _ in range(200):
+                app.update()
+                texts = [w.cget("text") for w in _all_widgets(app)
+                         if isinstance(w, tk.Label)]
+                hit = [t for t in texts if t.startswith("The recordings")]
+                if hit:
+                    return hit[0]
+                time.sleep(0.02)
+            return ""
+        assert _note() == "The recordings are 48 kHz."
+        assert app._export_rate() == 48000
+
+        # One chosen instead is used, and the screen says what that means.
+        app._export_rate_var.set("44.1 kHz")
+        # (Called directly: a withdrawn window gets no events.)
+        app._export_rate_picked()
+        assert app._prefs["export_sr"] == 44100
+        assert app._export_rate() == 44100
+        assert "will be converted" in _note()
+
+        # Recordings that can't be read: no rate, and the export says so
+        # instead of taking one.
+        app._prefs["export_sr"] = 0
+        app.results[0]["source_audio"] = str(tmp_path / "moved" / "01MIC1.WAV")
+        assert app._export_rate() is None
+        app.out_path.set(str(tmp_path / "cut.aaf"))
+        monkeypatch.setattr(app, "_collect_export_inputs",
+                            lambda: ([], {}, {}, []))
+        monkeypatch.setattr(app, "_export_sides_ok", lambda *a: True)
+        app._build()
+        assert said == ["Sample rate unknown"]
+        assert not os.path.exists(str(tmp_path / "cut.aaf"))
+    finally:
+        app.destroy()

@@ -10163,6 +10163,8 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                      width=26, anchor="w").pack(side="left")
             wfn(row, var).pack(side="left")
 
+        self._export_rate_row(self.body)
+
         ext = ".aaf" if is_aaf else ".xml"
         row3 = tk.Frame(self.body, bg=BG); row3.pack(fill="x", pady=(0,20))
         tk.Label(row3, text="SAVE {} TO".format(fmt), font=FL, bg=BG, fg=SUB,
@@ -10302,6 +10304,117 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             or "{} (AUTO)".format(self._export_base_name())
         name = re.sub(r'[\\/:*?"<>|]+', "_", name).strip(" .")
         return name or "roughcut"
+
+    # ── The export's sample rate ──────────────────────────────────────────
+    # The recordings' own unless one is chosen on the export screen.  It is
+    # never guessed: an export that could not read the recordings (their
+    # folder had been renamed) took 44.1 kHz and resampled a 48 kHz read
+    # without a word.
+
+    _RATE_MATCH = "Same as the recordings"
+
+    def _export_rate_files(self, extra=()):
+        """Every file this cut's audio could come from."""
+        out = [p for p in extra if p]
+        for r in getattr(self, "results", None) or []:
+            out.append(r.get("source_audio"))
+            out.append(r.get("export_source"))
+            for td in r.get("takes_data") or []:
+                if isinstance(td, dict):
+                    out.append(td.get("apath"))
+        for takes in (getattr(self, "_vo_takes_by_part", None) or {}).values():
+            for t in takes or []:
+                if isinstance(t, dict):
+                    out.append(t.get("apath"))
+        try:
+            for paths in self._pool.get_interview_assets().values():
+                out.extend(paths)
+        except Exception:
+            pass
+        return [p for p in out if p]
+
+    def _export_rate_choice(self):
+        """The rate chosen on the export screen, or None for the
+        recordings' own."""
+        try:
+            sr = int(self._prefs.get("export_sr") or 0)
+        except (TypeError, ValueError):
+            sr = 0
+        return sr if sr in engines.EXPORT_RATES else None
+
+    def _export_rate(self, extra=()):
+        """The rate to export at, or None when none was chosen and the
+        recordings' could not be read."""
+        return self._export_rate_choice() or engines.media_sample_rate(
+            self._export_rate_files(extra))
+
+    def _export_rate_unknown(self):
+        messagebox.showwarning(
+            "Sample rate unknown",
+            "PostBridge couldn't read the sample rate of this cut's "
+            "recordings. They may have been moved or renamed since they "
+            "were matched.\n\nChoose a sample rate on the export screen, or "
+            "put the recordings back, and export again.", parent=self)
+
+    def _export_rate_row(self, parent):
+        """SAMPLE RATE on the export screen: the recordings' own, or one
+        chosen; and beside it what the recordings are."""
+        row = tk.Frame(parent, bg=BG); row.pack(fill="x", pady=(0, 8))
+        tk.Label(row, text="SAMPLE RATE", font=FL, bg=BG, fg=SUB,
+                 width=26, anchor="w").pack(side="left")
+        names = {engines.rate_label(sr): sr for sr in engines.EXPORT_RATES}
+        chosen = self._export_rate_choice()
+        var = tk.StringVar(value=engines.rate_label(chosen) if chosen
+                           else self._RATE_MATCH)
+        dd = _FlatDropdown(row, textvariable=var, width=24,
+                           values=[self._RATE_MATCH] + list(names))
+        dd.pack(side="left")
+        note = tk.Label(row, text="", font=FB, bg=BG, fg=SUB, anchor="w")
+        note.pack(side="left", padx=(12, 0))
+        found = [None, False]                 # the recordings' rate, read yet
+
+        def _say():
+            try:
+                if not note.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            sr, pick = found[0], names.get(var.get())
+            if not found[1]:
+                note.config(text="reading the recordings…", fg=SUB)
+            elif sr is None:
+                note.config(
+                    text="The recordings' rate can't be read" + (
+                        "." if pick else ": choose one to export."),
+                    fg=SUB if pick else WARN)
+            elif pick and pick != sr:
+                note.config(text="The recordings are {}: the audio will be "
+                                 "converted.".format(engines.rate_label(sr)),
+                            fg=WARN)
+            else:
+                note.config(text="The recordings are {}.".format(
+                    engines.rate_label(sr)), fg=SUB)
+
+        def _picked(_e=None):
+            self._prefs["export_sr"] = names.get(var.get()) or 0
+            self._save_prefs()
+            _say()
+        dd.bind("<<ComboboxSelected>>", _picked)
+
+        files = self._export_rate_files()
+
+        def _read():
+            try:
+                sr = engines.media_sample_rate(files)
+            except Exception:
+                sr = None
+            def _got():
+                found[0], found[1] = sr, True
+                _say()
+            self._ui(_got)
+        _say()
+        threading.Thread(target=_read, daemon=True).start()
+        self._export_rate_var, self._export_rate_picked = var, _picked
 
     def _export_initial_dir(self):
         """The save dialog opens in the episode's folder, when there is one."""
@@ -10513,6 +10626,10 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         fade_secs = self._fade_defaults()
         parts    = list(self.parts)
         vo_takes = dict(getattr(self, "_vo_takes_by_part", {}))
+        export_sr = self._export_rate(all_paths)
+        if not export_sr:
+            self._export_rate_unknown()
+            return
 
         win = tk.Toplevel(self)
         win.title("Exporting pull")
@@ -10544,8 +10661,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         def _worker():
             try:
                 _set_status("Probing media settings…")
-                _w, _h, seq_fps, seq_sr = engines.probe_media_settings(
+                _w, _h, seq_fps, _sr = engines.probe_media_settings(
                     [p for p in all_paths if p])
+                seq_sr = export_sr
                 engines.build_aaf(
                     edited, int_assets, vo_bin_data, parts,
                     seq_name, gap_secs,
@@ -10598,6 +10716,11 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         fmt      = "AAF" if is_aaf else "XML"
         parts    = list(self.parts)
         vo_takes = dict(getattr(self, "_vo_takes_by_part", {}))
+        export_sr = self._export_rate(all_paths)
+        if not export_sr:
+            self._export_rate_unknown()
+            return
+        self._export_sr_used = export_sr
         # An AAF is never written over: Pro Tools brings a re-exported one
         # in as its first export (engines.fresh_aaf_path).
         self._export_renamed_from = None
@@ -10695,8 +10818,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                 _set_status("Probing media settings… ({} clips, {} with edits)".format(
                     len(edited),
                     sum(1 for _r in edited if _r.get("status") in self.SUCCESS_STATUSES)))
-                seq_w, seq_h, seq_fps, seq_sr = engines.probe_media_settings(
+                seq_w, seq_h, seq_fps, _sr = engines.probe_media_settings(
                     [p for p in all_paths if p])
+                seq_sr = export_sr
 
                 _no_channels = []
                 _pm_failed = []
@@ -10803,6 +10927,8 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             ("Clips in timeline", str(included)),
             ("Skipped",          str(skipped)),
             ("Parts / markers",  str(len(self.parts))),
+            ("Sample rate",      engines.rate_label(self._export_sr_used)
+             if getattr(self, "_export_sr_used", None) else "—"),
         ]:
             r = tk.Frame(card, bg=SURF); r.pack(fill="x", padx=16, pady=3)
             tk.Label(r, text="{:<22}".format(lbl),
