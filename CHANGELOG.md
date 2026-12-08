@@ -35,6 +35,7 @@
 - **Editing is not a fault.** Clips you have trimmed or deleted since the import are counted as such, not flagged.
 - **It finds the session itself:** the first one saved after the export, in the episode's folders (Session File Backups included), that lists this AAF as imported. **CHOOSE SESSION…** picks one by hand.
 - The session file is only read, never written. It shows what was in it at its last save.
+- **Renaming the episode folder after exporting no longer loses the AAF.** If the folder was renamed by adding to its name (`261215_GF_14_` to `261215_GF_14_JesseJames`), the check and Read Pro Tools edits follow the AAF there, and the export path follows too. If it can't be found that way, you're asked where it is.
 
 ## December 2, 2026
 

@@ -859,4 +859,16 @@ def test_export_screen_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
     app._pt_check_run(str(aaf), out)
     assert _answer("came in from the wrong file"), out.cget("text")
     assert out.cget("fg") == config.ERR
+
+    # The episode folder renamed since the export: the AAF is followed
+    # there, and the export path with it.
+    rep.sent[0].status = pt_check.OK
+    moved = tmp_path / "ep_Titled"
+    moved.mkdir()
+    (moved / "cut.aaf").write_bytes(b"aaf")
+    app.out_path.set(str(tmp_path / "ep_" / "cut.aaf"))
+    out.config(text="")
+    app._pt_check_run(app.out_path.get(), out)
+    assert _answer("came in from the right files"), out.cget("text")
+    assert app.out_path.get() == str(moved / "cut.aaf")
     assert not app._errors, "\n".join(app._errors)

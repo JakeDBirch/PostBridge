@@ -6789,6 +6789,11 @@ class AssemblyWindow(object):
         app = self.app
         var = getattr(app, "out_path", None)
         aaf = (var.get() if var is not None else "").strip()
+        if aaf.lower().endswith(".aaf") and not os.path.isfile(aaf):
+            # Its folder was renamed since the export: follow it.
+            aaf = pt_check.relocate(aaf)
+            if aaf:
+                var.set(aaf)
         if not (aaf.lower().endswith(".aaf") and os.path.isfile(aaf)):
             aaf = ""
         if ptx is None and not aaf:

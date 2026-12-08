@@ -10818,15 +10818,40 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                        "save the session, then check it here.",
                        font=FB, bg=BG, fg=SUB, wraplength=760,
                        justify="center")
+        # The path is read when a button is pressed: it follows the AAF
+        # if its folder is renamed while this screen is up.
         self._btn(row, "CHECK PRO TOOLS IMPORT",
-                  lambda: self._pt_check_run(aaf_path, out),
+                  lambda: self._pt_check_run(self.out_path.get(), out),
                   small=True).pack(side="left", padx=(0, 8))
         self._btn(row, "CHOOSE SESSION…",
-                  lambda: self._pt_check_choose(aaf_path, out),
+                  lambda: self._pt_check_choose(self.out_path.get(), out),
                   small=True).pack(side="left")
         out.pack(pady=(8, 0))
 
+    def _pt_check_aaf(self, aaf_path):
+        """The AAF, wherever it is now: where it was exported, where a
+        renamed folder took it, or where the user says.  "" if given up."""
+        import pt_check
+        if os.path.isfile(aaf_path):
+            return aaf_path
+        found = pt_check.relocate(aaf_path)
+        if not (found and os.path.isfile(found)):
+            messagebox.showinfo(
+                "Find the AAF",
+                "The AAF is no longer at\n{}\n\nChoose where it is now."
+                .format(aaf_path))
+            found = filedialog.askopenfilename(
+                title="The AAF that was exported",
+                filetypes=[("AAF", "*.aaf")])
+        if found:
+            found = os.path.normpath(found)
+            self.out_path.set(found)        # the export screen follows it
+        return found or ""
+
     def _pt_check_choose(self, aaf_path, out):
+        aaf_path = self._pt_check_aaf(aaf_path)
+        if not aaf_path:
+            return
         ptx = filedialog.askopenfilename(
             title="The Pro Tools session this AAF was imported into",
             initialdir=os.path.dirname(aaf_path) or None,
@@ -10843,8 +10868,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             self._ui(lambda: out.winfo_exists() and
                      out.config(text=text, fg=colour))
 
-        if not os.path.isfile(aaf_path):
-            _show("The AAF is no longer at {}.".format(aaf_path), ERR)
+        aaf_path = self._pt_check_aaf(aaf_path)
+        if not aaf_path:
+            _show("The AAF wasn't found.", ERR)
             return
         _show("Reading the Pro Tools session…", SUB)
 

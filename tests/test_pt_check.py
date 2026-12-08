@@ -244,3 +244,19 @@ def test_the_session_found_is_the_first_saved_after_the_import(tmp_path, aaf):
     assert pt_check.find_session_near(aaf) == first
     os.remove(first); os.remove(later)
     assert pt_check.find_session_near(aaf) is None
+
+
+def test_a_file_is_followed_into_its_renamed_folder(tmp_path):
+    old = tmp_path / "261215_GF_14_" / "01_PROJECT FILES" / "AAF" / "cut.aaf"
+    new = tmp_path / "261215_GF_14_JesseJames" / "01_PROJECT FILES" / "AAF"
+    new.mkdir(parents=True)
+    (new / "cut.aaf").write_bytes(b"aaf")
+    assert pt_check.relocate(str(new / "cut.aaf")) == str(new / "cut.aaf")
+    assert pt_check.relocate(str(old)) == str(new / "cut.aaf")
+    # Two folders it could have become: not guessed at.
+    other = tmp_path / "261215_GF_14_Other" / "01_PROJECT FILES" / "AAF"
+    other.mkdir(parents=True)
+    (other / "cut.aaf").write_bytes(b"aaf")
+    assert pt_check.relocate(str(old)) == ""
+    # Nowhere at all.
+    assert pt_check.relocate(str(tmp_path / "gone" / "cut.aaf")) == ""

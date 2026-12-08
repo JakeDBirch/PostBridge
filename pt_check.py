@@ -366,6 +366,44 @@ def find_session_near(aaf_path, levels=3, latest=False):
     return None
 
 
+def relocate(path):
+    """Where a file is now, if a folder on its way was renamed by adding
+    to its name (261215_GF_14_ -> 261215_GF_14_JesseJames): the path
+    itself if it is still there, the one place it can be found if not,
+    else "" -- nothing found, or more than one."""
+    path = os.path.abspath(path)
+    if os.path.exists(path):
+        return path
+    parts = []
+    head = path
+    while not os.path.isdir(head):
+        head, tail = os.path.split(head)
+        if not tail:
+            return ""
+        parts.insert(0, tail)
+
+    def _under(folder, rest):
+        want = os.path.join(folder, rest[0])
+        if os.path.exists(want):
+            hits = [want]
+        else:
+            low = rest[0].lower()
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                return []
+            hits = [os.path.join(folder, n) for n in names
+                    if n.lower().startswith(low)]
+            if len(rest) > 1:
+                hits = [h for h in hits if os.path.isdir(h)]
+        if len(rest) == 1:
+            return hits
+        return [f for h in hits for f in _under(h, rest[1:])]
+
+    found = _under(head, parts)
+    return found[0] if len(found) == 1 else ""
+
+
 def lines(report, limit=6):
     """The report as short lines for the screen: the summary, then the
     clips that came in wrong."""
