@@ -260,3 +260,20 @@ def test_a_file_is_followed_into_its_renamed_folder(tmp_path):
     assert pt_check.relocate(str(old)) == ""
     # Nowhere at all.
     assert pt_check.relocate(str(tmp_path / "gone" / "cut.aaf")) == ""
+
+
+def test_a_clip_that_came_in_far_longer_than_sent_is_caught(tmp_path, aaf):
+    """A 0.9 s clip came in 138 s long, playing unedited tape and pushing
+    everything after it later -- and the check called it 'trimmed since'."""
+    clips = [("guest.wav-01", 0, 1.0, 1.0),
+             ("guest.wav-03", 0, 2.5, 140.0),    # sent as 1.5 s
+             ("guest.wav-02", 0, 5.0, 1.0)]
+    rep = pt_check.check_import(aaf, _imported(tmp_path, clips))
+    assert [s.status for s in rep.sent] == [
+        pt_check.OK, pt_check.LONGER, pt_check.OK]
+    assert not rep.ok
+    (g,) = rep.longer
+    assert round(g.extra, 1) == 138.5
+    text = "\n".join(pt_check.lines(rep))
+    assert "1 of 3 clips plays more of the recording than the AAF sent" in text
+    assert "2:18 too long" in text and "Pro Tools plays 2:18 more" in text

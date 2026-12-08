@@ -14,10 +14,14 @@ says, for each AAF clip, what became of it:
              Not when the AAF itself sent that other source over the same
              stretch: two microphones of one conversation are cut alike,
              and one of them deleted since is GONE, not WRONG
+    LONGER   the clip that plays that stretch runs on well past it: a
+             second or more of its file the AAF never sent, and everything
+             after it on the track that much later.  A 0.9 s clip came in
+             138 s long this way, and was counted as trimmed
     GONE     nothing of it is there: deleted since, or never came in
 
-Only WRONG, and a source with nothing in the session at all, are trouble;
-the others are what editing looks like.  Everything is compared in
+WRONG, LONGER, and a source with nothing in the session at all, are
+trouble; the others are what editing looks like.  Everything is compared in
 seconds, so an AAF at 44.1 kHz and a session at 48 kHz agree.
 
     find_session_near(aaf_path) -> the session file to check, or None
@@ -30,15 +34,16 @@ import re
 
 import ptx_reader
 
-OK, EDITED, WRONG, GONE = "ok", "edited", "wrong", "gone"
+OK, EDITED, WRONG, GONE, LONGER = "ok", "edited", "wrong", "gone", "longer"
 
 TOL = 0.002             # seconds: two edges this close are the same edge
+STRETCH = 1.0           # seconds past what was sent before a clip is LONGER
 
 
 class Sent(object):
     """One clip the AAF carries."""
     __slots__ = ("track", "source", "src_start", "length", "pos",
-                 "status", "found")
+                 "status", "found", "extra")
 
     def __init__(self, track, source, src_start, length, pos):
         self.track = track
@@ -48,6 +53,7 @@ class Sent(object):
         self.pos = pos              # seconds on the AAF's timeline
         self.status = GONE
         self.found = ""             # WRONG: the source Pro Tools used
+        self.extra = 0.0            # LONGER: seconds more than was sent
 
 
 class Report(object):
@@ -66,10 +72,15 @@ class Report(object):
         return [s for s in self.sent if s.status == WRONG]
 
     @property
+    def longer(self):
+        return [s for s in self.sent if s.status == LONGER]
+
+    @property
     def ok(self):
-        """Nothing came in wrong and no source is missing outright."""
-        return bool(self.sent) and not self.wrong and \
-            not self.absent_sources
+        """Nothing came in wrong or longer than sent, and no source is
+        missing outright."""
+        return bool(self.sent) and not (self.wrong or self.longer
+                                        or self.absent_sources)
 
     def summary(self):
         """One line for the screen."""
@@ -81,6 +92,13 @@ class Report(object):
             return ("{} of {} clips came in from the wrong file "
                     "(first: {} at {}, from {}).".format(
                         len(w), n, w[0].source, _tc(w[0].pos), w[0].found))
+        if self.longer:
+            g = self.longer
+            return ("{} of {} clips play{} more of the recording than the "
+                    "AAF sent (first: {} at {}, {} too long). Everything "
+                    "after it on the track sits that much later.".format(
+                        len(g), n, "s" if len(g) == 1 else "",
+                        g[0].source, _tc(g[0].pos), _dur(g[0].extra)))
         if self.absent_sources:
             return "Nothing from {} is on a track in the session.".format(
                 ", ".join(self.absent_sources[:3]) +
@@ -98,6 +116,13 @@ def _tc(secs):
     secs = int(round(secs))
     return "{:d}:{:02d}:{:02d}".format(secs // 3600, secs // 60 % 60,
                                        secs % 60)
+
+
+def _dur(secs):
+    secs = int(round(secs))
+    if secs >= 60:
+        return "{}:{:02d}".format(secs // 60, secs % 60)
+    return "{} s".format(secs)
 
 
 # ── The AAF's side ─────────────────────────────────────────────────────────
@@ -289,8 +314,12 @@ def check_import(aaf_path, ptx_path):
         a, b = s.src_start, s.src_start + s.length
         mine = by.get(st, ())
         seen_sources.setdefault(s.source, bool(mine))
+        over = max([(y - x) - (b - a) for x, y, _ in mine
+                    if x <= a + TOL and y >= b - TOL] or [0.0])
         if any(abs(x - a) <= TOL and abs(y - b) <= TOL for x, y, _ in mine):
             s.status = OK
+        elif over >= STRETCH:
+            s.status, s.extra = LONGER, over
         elif any(x < b - TOL and y > a + TOL for x, y, _ in mine):
             s.status = EDITED
         else:
@@ -413,6 +442,9 @@ def lines(report, limit=6):
             _tc(s.pos), s.track, s.source, s.found))
     if len(report.wrong) > limit:
         out.append("… and {} more".format(len(report.wrong) - limit))
+    for s in report.longer[:limit]:
+        out.append("{}  {}: sent {} of {}, Pro Tools plays {} more".format(
+            _tc(s.pos), s.track, _dur(s.length), s.source, _dur(s.extra)))
     return out
 
 
@@ -426,7 +458,7 @@ if __name__ == "__main__":
     print(_r.summary())
     print("names the AAF:", _r.names_aaf)
     for _s in _r.sent:
-        if _s.status in (WRONG, GONE):
+        if _s.status in (WRONG, GONE, LONGER):
             print("  {:6} {} {} {:.3f}+{:.3f} {}".format(
                 _s.status, _tc(_s.pos), _s.source, _s.src_start, _s.length,
                 _s.found))
