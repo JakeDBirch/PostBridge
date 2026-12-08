@@ -64,6 +64,29 @@ class EpisodeWorkflowMixin:
         self.workflow = "episode"
         self._ep_view()
         self._mark_saved()
+        self._ep_repoint_aafs()
+
+    def _ep_repoint_aafs(self):
+        """An AAF names its audio by full path, so an episode folder renamed
+        or moved since an export leaves that AAF finding nothing in Pro
+        Tools.  Opening the episode puts the links right, off the UI thread:
+        the audio is still beside each AAF."""
+        root = (getattr(self, "_ep", None) or {}).get("root")
+        if not (root and os.path.isdir(root)):
+            return
+
+        def _work():
+            try:
+                import engines
+                for aaf, n in engines.repoint_aafs_under(root):
+                    print("AAF links: {} — {} link{} now point{} at this "
+                          "folder.".format(os.path.basename(aaf), n,
+                                           "" if n == 1 else "s",
+                                           "s" if n == 1 else ""))
+            except Exception as e:
+                print("AAF links: check failed: {}".format(e))
+
+        threading.Thread(target=_work, daemon=True).start()
 
     def _ep_save(self, prompt=False):
         ep = getattr(self, "_ep", None)

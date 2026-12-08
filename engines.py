@@ -6831,6 +6831,139 @@ def place_markers(placed, sr):
     return out
 
 
+def aaf_file_uri(path):
+    """A file's link as an AAF holds it: a percent-encoded file:// URI in
+    Premiere Pro's form.  F:/My Files/x.wav -> file:///F%3A/My%20Files/x.wav"""
+    from urllib.parse import quote
+    fwd = os.path.abspath(path).replace(os.sep, '/')
+    return 'file:///' + '/'.join(quote(p, safe='') for p in fwd.split('/'))
+
+
+def _aaf_uri_path(url):
+    """The file an AAF link names."""
+    from urllib.parse import unquote
+    u = unquote(url or "")
+    for head in ("file:///", "file://"):
+        if u.lower().startswith(head):
+            u = u[len(head):]
+            break
+    if not (len(u) > 1 and u[1] == ":"):
+        u = "/" + u.lstrip("/")               # not a drive path: from the root
+    return os.path.normpath(u)
+
+
+def repoint_aaf(aaf_path):
+    """Point an exported AAF's links at its audio where that is now.
+
+    An AAF names each audio file by its full path, so renaming or moving
+    the folder it was exported into leaves every link dead and Pro Tools
+    finds nothing on import.  The audio is still where the export put it --
+    in "<name> Audio Files" beside the AAF -- so a link whose file is gone
+    is pointed at the file of the same name there.
+
+    Returns (repointed, missing): links put right, and links whose file is
+    in neither place.  The AAF is only rewritten when a link changes, and
+    only replaced once the rewritten copy reads back with those links good.
+    """
+    if not HAS_AAF:
+        return 0, 0
+    import shutil
+    here = os.path.dirname(os.path.abspath(aaf_path))
+    stem = os.path.splitext(os.path.basename(aaf_path))[0]
+
+    def _beside(name):
+        own = os.path.join(here, stem + " Audio Files", name)
+        if os.path.isfile(own):
+            return own
+        try:
+            dirs = sorted(os.listdir(here))
+        except OSError:
+            return None
+        for d in dirs:
+            cand = os.path.join(here, d, name)
+            if d.endswith(" Audio Files") and os.path.isfile(cand):
+                return cand
+        return None
+
+    def _locators(f):
+        for mob in f.content.mobs:
+            desc = getattr(mob, "descriptor", None)
+            if desc is None:
+                continue
+            try:
+                locs = desc["Locator"].value or []
+            except Exception:
+                continue
+            for loc in locs:
+                try:
+                    yield loc, loc["URLString"].value
+                except Exception:
+                    continue
+
+    moves, missing = {}, 0
+    with aaf2.open(aaf_path, "r") as f:
+        for _loc, url in _locators(f):
+            old = _aaf_uri_path(url)
+            if os.path.isfile(old) or url in moves:
+                continue
+            found = _beside(os.path.basename(old))
+            if found:
+                moves[url] = aaf_file_uri(found)
+            else:
+                missing += 1
+    if not moves:
+        return 0, missing
+
+    tmp = aaf_path + ".relink"
+    try:
+        shutil.copy2(aaf_path, tmp)
+        done = 0
+        with aaf2.open(tmp, "rw") as f:
+            for loc, url in _locators(f):
+                if url in moves:
+                    loc["URLString"].value = moves[url]
+                    done += 1
+        with aaf2.open(tmp, "r") as f:
+            for _loc, url in _locators(f):
+                if url in moves or (url in moves.values() and
+                                    not os.path.isfile(_aaf_uri_path(url))):
+                    raise RuntimeError("the rewritten AAF did not read back")
+        os.replace(tmp, aaf_path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return done, missing
+
+
+def repoint_aafs_under(root, depth=5):
+    """repoint_aaf for every export under *root*: each AAF with its
+    "<name> Audio Files" folder beside it.  [(aaf, repointed)] for those a
+    link changed in; one that cannot be read or written is left as it is."""
+    out = []
+    root = os.path.abspath(root)
+    base = root.rstrip(os.sep).count(os.sep)
+    for here, dirs, _files in os.walk(root):
+        if here.count(os.sep) - base >= depth:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for d in dirs:
+            if not d.endswith(" Audio Files"):
+                continue
+            aaf = os.path.join(here, d[:-len(" Audio Files")] + ".aaf")
+            if not os.path.isfile(aaf):
+                continue
+            try:
+                n, _missing = repoint_aaf(aaf)
+            except Exception as e:
+                print("AAF links: couldn't check {}: {}".format(aaf, e))
+                continue
+            if n:
+                out.append((aaf, n))
+    return out
+
+
 def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
               seq_fps=24, seq_sr=48000, vo_takes_with_offset=None,
               out_path="output.aaf", progress_cb=None, cancel_event=None,
@@ -6883,12 +7016,7 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
                  b'data' + _struct.pack('<I', 0))
         return list(hdr)
 
-    def _file_uri(path):
-        """Build a percent-encoded file:// URI matching Premiere Pro's format.
-        e.g. F:\\My Files\\x.wav  →  file:///F%3a/My%20Files/x.wav"""
-        fwd = os.path.abspath(path).replace('\\', '/')
-        encoded = '/'.join(_url_quote(p, safe='') for p in fwd.split('/'))
-        return 'file:///' + encoded
+    _file_uri = aaf_file_uri
 
     def _prog(msg):
         if callable(progress_cb):
