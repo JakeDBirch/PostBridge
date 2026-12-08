@@ -138,6 +138,28 @@ def test_assembly_crossfades_a_butt_join_like_the_aaf():
     assert pieces[1][0] - lead == 900                            # starts early
 
 
+def test_a_butt_join_is_a_crossfade_whatever_the_rounding_to_the_play_rate():
+    # The layout is on a 48 kHz grid and plays at 32 kHz: a start and a
+    # length rounded apart can miss the next start by a sample.  That is
+    # still the butt join it was laid out as -- a crossfade centred on the
+    # cut, not a fade out and then a fade in that starts at the cut.
+    from assembly_view import _AssemblyAudio, _Clip, LAYOUT_SR, PLAY_SR
+    for a0, d0 in ((1, 48001), (7, 48001), (100001, 96002), (5, 48000)):
+        d1 = 96000
+        entry = {"start": a0, "end": a0 + d0 + d1, "gap": 0,
+                 "segments": [(1.0, 2.0), (30.0, 32.0)],
+                 "pieces": [(a0, d0, 48000), (a0 + d0, d1, 30 * 48000)],
+                 "fades": [(0, 4800), (4800, 0)]}
+        c = _Clip(entry, {"order": 7}, LAYOUT_SR, "int", False, "x.wav")
+        audio = _AssemblyAudio(PLAY_SR)
+        audio.set_clips([c], c.end)
+        (s0, n0, _o, _s, _i, out0, _p, _q), (s1, _n, _o1, _s1, in1, _f, _p1, _q1) = \
+            audio._index[1]
+        cut = s0 + n0 - 1600                 # the outgoing side plays 50 ms past
+        assert (out0, in1) == (3200, 3200), (a0, d0)       # 100 ms, both sides
+        assert s1 == cut - 1600, (a0, d0)    # the incoming starts 50 ms early
+
+
 def test_no_fades_with_the_surrounding_audio_heard():
     from assembly_view import _AssemblyAudio, _Clip
     sr = 1000

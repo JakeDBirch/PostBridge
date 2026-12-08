@@ -9,6 +9,10 @@
 - While the deeper buffer is in use, a speed change or an edit made during playback is heard about a quarter of a second later than usual. Playback goes back to the normal buffer on the next play once two minutes have passed with no late audio.
 - This applies to the Assembly track, its source view and the per-pull editor.
 
+### Assembly: a crossfade sounds where it is drawn
+- About one cut in nine played as a fade out before the cut and a fade in that started at the cut, running twice as far past it as the crossfade drawn there — so speech just after the cut was still fading in. The track is laid out at 48 kHz and played at 32 kHz, and the rounding between them left a one-sample gap that playback took for silence. Every butt cut now plays as its crossfade, centred on the cut.
+- Only the Assembly's playback was wrong: the AAF was always written from the 48 kHz layout.
+
 ## December 4, 2026
 
 ### Assembly: a menu bar, and the palette out of the way

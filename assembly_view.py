@@ -911,6 +911,17 @@ class _AssemblyAudio(object):
                     raw.append((int(round(tl * sr)) + self._lead,
                                 int(round(du * sr)), c.order, si, 0, 0, path))
         raw.sort(key=lambda p: p[:6])
+        # The layout is on its own sample grid (LAYOUT_SR).  Rounded to this
+        # one, a start and a length can land a sample short of or past the
+        # next piece's start -- and a butt join a sample apart is no butt
+        # join to join_fades: it would play as a fade out, then a fade in
+        # that starts at the cut, not the crossfade drawn over it.  Two
+        # pieces within a sample of butting butt.
+        for i in range(1, len(raw)):
+            end = raw[i - 1][0] + raw[i - 1][1]
+            st, du = raw[i][0], raw[i][1]
+            if st != end and abs(st - end) <= 1 and du + (st - end) > 0:
+                raw[i] = (end, du + (st - end)) + raw[i][2:]
         if ghosts:
             pieces = [p[:4] + (0, 0, False, False) for p in raw]
         else:
