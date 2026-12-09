@@ -2,6 +2,17 @@
 
 ---
 
+## December 9, 2026
+
+### Music Report: the APM rows, read from the Pro Tools session
+- **Music Report** (home page) reads an episode's Pro Tools session and lists every APM track placed on its tracks, in the order it is first heard, with how long each plays.
+- **One row a track.** Stems (`..._STEM_(Keys)_APM`), left and right sides, and a track cut into many clips all fold into the one Track I.D. the library gave it: `KING_KING_0213_00901_A_New_Stagecoach_In_Town_APM`.
+- **Only what is on a track is reported.** Music auditioned and left in the clip list is not. A clip renamed in Pro Tools is still recognised by the file it plays.
+- **COPY ROWS FOR THE SHEET** copies the rows in the reporting sheet's five columns (Production Title, Production Type, Length of Production, Track I.D., Production Date): click the first empty cell under Production Title and paste. **SAVE CSV…** writes the same rows to a file. **OPEN THE SHEET** opens the sheet's link, pasted once into the box beside it.
+- The title and date are guesses from the session's name (`261215_GF_14_…` gives 12/15/2026) and are meant to be corrected. The length is the newest mix in the episode's folders when there is one, else the session's first clip to its last. The Production Type is remembered.
+- With an episode open, its newest session is read without asking. Save in Pro Tools first: it sees the session as last saved.
+- **Not read:** mutes. A muted clip or track is reported as used. Clips on the music tracks without an APM track number are listed under the rows and left out of them.
+
 ## December 8, 2026
 
 ### Playback: no stutter while a transcription pass runs
