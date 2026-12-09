@@ -12,6 +12,7 @@
 - The title and date are guesses from the session's name (`261215_GF_14_…` gives 12/15/2026) and are meant to be corrected. The length is the newest mix in the episode's folders when there is one, else the session's first clip to its last. The Production Type is remembered.
 - With an episode open, its newest session is read without asking. Save in Pro Tools first: it sees the session as last saved.
 - **A muted clip is left out.** A track whose every clip is muted is not reported, and is named under the rows; a muted clip doesn't count toward the session's length either.
+- **Only the playlist a track is playing is read.** Alternate playlists, and playlists Pro Tools keeps from deleted tracks, are left out; before, their clips were read as if on a track. The same holds for the Pro Tools check and Read Pro Tools edits.
 - **Not read:** a track's own mute button. Music on a muted track is reported as used. Clips on the music tracks without an APM track number are listed under the rows and left out of them.
 
 ## December 8, 2026

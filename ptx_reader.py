@@ -11,7 +11,9 @@ PostBridge needs to see what Pro Tools did with an AAF it was given:
                         (src_start) and how long it is, in samples
         .tracks         the audio tracks, each with the clips placed on it,
                         where (Placement.start, in samples) and whether
-                        the clip is muted (Placement.muted)
+                        the clip is muted (Placement.muted).  A track is
+                        its playlist in use: the clips heard
+        .alternates     the playlists no track is using, in the same form
 
 The layout follows the open-source ptformat reader (Damien Zammit); the
 block numbers are the ones that reader names.  Sessions saved by Pro Tools
@@ -71,7 +73,8 @@ class Track(object):
 
 
 class Session(object):
-    __slots__ = ("path", "sample_rate", "audio_files", "clips", "tracks")
+    __slots__ = ("path", "sample_rate", "audio_files", "clips", "tracks",
+                 "alternates")
 
     def __init__(self, path):
         self.path = path
@@ -79,6 +82,7 @@ class Session(object):
         self.audio_files = []
         self.clips = []
         self.tracks = []
+        self.alternates = []
 
     def placements(self):
         """Every (track, placement), in track order."""
@@ -221,9 +225,28 @@ def _read_clips(d, top, files):
     return clips
 
 
+def _in_use(d, top):
+    """The names of the playlists the session's tracks are using, or None
+    when the file doesn't list its tracks (then every playlist counts).
+    A track goes by the name of the playlist it is playing."""
+    names = set()
+    for b in top:
+        if b.kind != 0x2107:
+            continue
+        for c in b.all(0x210b):
+            try:
+                names.add(_str(d, c.off + 6)[0])
+            except (PtxError, struct.error):
+                return None
+        break
+    return names or None
+
+
 def _read_tracks(d, top, clips):
-    # Track names with their channel numbers, then the per-channel lists
-    # of placed clips, which come in channel order.
+    # 0x1014 lists every playlist, a track's alternates among them, by
+    # name with its channel numbers; the per-channel lists of placed clips
+    # come in channel order.  0x210b lists the tracks, each under the name
+    # of the playlist it is using: the rest are alternates and aren't heard.
     by_channel = {}
     tracks = []
     for b in top:
@@ -266,7 +289,11 @@ def _read_tracks(d, top, clips):
         break
     for t in tracks:
         t.placements.sort(key=lambda p: p.start)
-    return tracks
+    used = _in_use(d, top)
+    if used is None or not any(t.name in used for t in tracks):
+        return tracks, []
+    return ([t for t in tracks if t.name in used],
+            [t for t in tracks if t.name not in used])
 
 
 def read_session(path):
@@ -285,7 +312,7 @@ def read_session(path):
     try:
         s.audio_files = _read_files(d, top)
         s.clips = _read_clips(d, top, s.audio_files)
-        s.tracks = _read_tracks(d, top, s.clips)
+        s.tracks, s.alternates = _read_tracks(d, top, s.clips)
     except (struct.error, IndexError) as exc:
         raise PtxError("unreadable session: {}".format(exc))
     if not s.sample_rate:
@@ -302,3 +329,5 @@ if __name__ == "__main__":
         for _p in _t.placements[:int(sys.argv[2]) if len(sys.argv) > 2 else 5]:
             print("   {:>12}  {}{}".format(
                 _p.start, _p.clip, "  MUTED" if _p.muted else ""))
+    for _t in _s.alternates:
+        print("not in use: {!r}: {} clips".format(_t.name, len(_t.placements)))

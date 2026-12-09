@@ -31,9 +31,12 @@ def _s(text):
     return struct.pack("<I", len(raw)) + raw
 
 
-def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE):
+def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE,
+         alternates=None):
     """files: names.  clips: (name, file index, src start s, length s).
-    tracks: (name, [(clip index, start s, is_fade[, is_muted])])."""
+    tracks: (name, [(clip index, start s, is_fade[, is_muted])]).
+    alternates: names among `tracks` that are playlists no track is using;
+    given (even empty), the file lists its tracks as Pro Tools does."""
     body = _block(0x1028, b"\x00\x00" + struct.pack("<I", rate))
     names = _s("Audio Files") + b"\x00" * 9
     for f in files:
@@ -50,9 +53,14 @@ def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE):
     body += _block(0x262a, b"", regions)
     tlist = b""
     tmap = b""
+    used = b""
     for ch, (name, placed) in enumerate(tracks):
+        ident = struct.pack("<IIQ", 0, 0x2a, 77 + ch)
         tlist += _block(0x1014, _s(name) + b"\x00" +
-                        struct.pack("<IH", 1, ch))
+                        struct.pack("<IH", 1, ch) +
+                        (ident if alternates is not None else b""))
+        if alternates is not None and name not in alternates:
+            used += _block(0x210b, struct.pack("<I", 0) + _s(name) + ident)
         entries = b""
         for idx, start, fade, *more in placed:
             sub = _block(0x104f, (b"\x01\x00" if more and more[0]
@@ -64,6 +72,8 @@ def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE):
             entries += _block(0x1050, b"", sub + bytes(pad))
         tmap += _block(0x1052, _s(name), entries)
     body += _block(0x1015, b"", tlist) + _block(0x1054, b"", tmap)
+    if alternates is not None:
+        body += _block(0x2107, b"", used)
     if mention:
         body += _block(0x2067, _s(mention))
     head = bytearray(0x14)
@@ -279,3 +289,18 @@ def test_a_clip_that_came_in_far_longer_than_sent_is_caught(tmp_path, aaf):
     text = "\n".join(pt_check.lines(rep))
     assert "1 of 3 clips plays more of the recording than the AAF sent" in text
     assert "2:18 too long" in text and "Pro Tools plays 2:18 more" in text
+
+
+def test_only_the_playlist_in_use_is_a_track(tmp_path):
+    files = ["a.wav"]
+    clips = [("a-01", 0, 0.0, 5.0), ("a-02", 0, 5.0, 5.0)]
+    tracks = [("VO", [(0, 1.0, False)]),
+              ("VO.01", [(1, 2.0, False)]),
+              ("Music", [(0, 3.0, False, True)])]
+    path = _ptx(str(tmp_path / "s.ptx"), files, clips, tracks,
+                alternates=["VO"])
+    s = ptx_reader.read_session(path)
+    assert [t.name for t in s.tracks] == ["VO.01", "Music"]
+    assert [(t.name, [p.clip.name for p in t.placements])
+            for t in s.alternates] == [("VO", ["a-01"])]
+    assert [p.muted for _t, p in s.placements()] == [False, True]

@@ -197,3 +197,16 @@ def test_muted_clips_are_not_reported(tmp_path):
     assert rep.muted == ["AURA_AURA_0016_00201_Grave_Robbers_APM"]
     assert rep.length == pytest.approx(300.0, abs=0.01)
     assert len(music_report.rows(rep)) == 1
+
+
+def test_an_alternate_playlist_is_not_reported(tmp_path):
+    files = [KING + "_APM.wav", "AURA_AURA_0016_00201_Grave_Robbers_APM.wav"]
+    clips = [(KING + "_APM-01", 0, 0.0, 60.0),
+             ("AURA_AURA_0016_00201_Grave_Robbers_APM-01", 1, 0.0, 40.0)]
+    tracks = [("Music 1", [(1, 500.0, False)]),      # an earlier try
+              ("Music 1.01", [(0, 10.0, False)])]    # what the track plays
+    path = _ptx(str(tmp_path / "s.ptx"), files, clips, tracks,
+                alternates=["Music 1"])
+    rep = music_report.read(path, mix=False)
+    assert [c.track_id for c in rep.cues] == [KING + "_APM"]
+    assert rep.length == pytest.approx(60.0, abs=0.01)
