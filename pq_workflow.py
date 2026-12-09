@@ -88,6 +88,70 @@ def _tx_count_displaylines(tx, a, b):
         return 0
 
 
+def _file_name(path):
+    """The file's name, whichever system wrote the path."""
+    return os.path.basename(str(path).replace("\\", "/"))
+
+
+def repoint_media(session, moved):
+    """Apply *moved* {old path: new path} to all a session keeps by a
+    recording's path.  The words are not among it: they name their speaker
+    by the file's name, which a move leaves alone."""
+    if not moved:
+        return
+    by = {engines.span_key(o): n for o, n in moved.items()}
+
+    def to(p):
+        return by.get(engines.span_key(p), p)
+    session["media"] = [to(p) for p in session.get("media") or []]
+    for k in ("spans", "audio_signatures"):
+        if isinstance(session.get(k), dict):
+            session[k] = {to(p): v for p, v in session[k].items()}
+    # The playback mix is looked for beside the first recording unless the
+    # session names one, and the one it names stayed behind.
+    ac = session.get("audio_cache")
+    if ac and not os.path.isfile(ac):
+        session.pop("audio_cache", None)
+
+
+def relink_media(session, folder):
+    """A session names its recordings by full path, so on another computer,
+    or after the folder moved, they are gone.  Each one missing is looked for
+    by name in *folder* and up to two folders below it; a file whose size is
+    not the one the session recorded is someone else's.  Returns {old: new}."""
+    media = session.get("media") or []
+    missing = [p for p in media if p and not os.path.isfile(p)]
+    if not missing or not folder or not os.path.isdir(folder):
+        return {}
+    want = {_file_name(p).lower() for p in missing}
+    found = {}
+    for root, dirs, files in os.walk(folder):
+        rel = os.path.relpath(root, folder)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        dirs[:] = ([] if depth >= 2 else
+                   sorted(d for d in dirs if not d.startswith(".")))
+        for fn in files:
+            if fn.lower() in want:
+                found.setdefault(fn.lower(), os.path.join(root, fn))
+    sigs = session.get("audio_signatures") or {}
+    have = {engines.span_key(p) for p in media}
+    moved = {}
+    for p in missing:
+        c = found.get(_file_name(p).lower())
+        if not c or engines.span_key(c) in have:
+            continue
+        try:
+            size = int((sigs.get(p) or {}).get("size") or 0)
+            if size and os.path.getsize(c) != size:
+                continue
+        except (OSError, TypeError, ValueError):
+            continue
+        moved[p] = os.path.abspath(c)
+        have.add(engines.span_key(c))
+    repoint_media(session, moved)
+    return moved
+
+
 class PqWorkflowMixin:
     def _pq_open_home(self):
         """Entry point: empty in-memory Episode Project workspace."""
@@ -104,6 +168,10 @@ class PqWorkflowMixin:
         for sp in data.get("sessions", []) or []:
             # A path, or from an episode the session itself.
             loaded = sp if isinstance(sp, dict) else self._pq_load_session_file(sp)
+            if isinstance(sp, dict):
+                home = data.get("episode_file") or file_path
+                if isinstance(home, str) and home:
+                    relink_media(sp, os.path.dirname(os.path.abspath(home)))
             if loaded is None:
                 missing.append(sp)
             else:
@@ -131,6 +199,8 @@ class PqWorkflowMixin:
         Wraps it in an unsaved one-session project so the same view applies."""
         session = dict(data)
         session["_file_path"] = file_path
+        if file_path:
+            relink_media(session, os.path.dirname(os.path.abspath(file_path)))
         self._pq_project = {
             "title":     "Untitled Episode",
             "sessions":  [session],
@@ -149,6 +219,7 @@ class PqWorkflowMixin:
             if data.get("workflow") != "interview_session":
                 return None
             data["_file_path"] = path
+            relink_media(data, os.path.dirname(os.path.abspath(path)))
             return data
         except Exception:
             return None
@@ -1876,10 +1947,54 @@ class PqWorkflowMixin:
                      font=FB, bg=SURF,
                      fg=SUCCESS if ok else ERR
                      ).pack(side="left")
-            tk.Label(row, text=p,
-                     font=FB, bg=SURF,
-                     fg=TEXT if ok else ERR
-                     ).pack(side="left")
+            name = tk.Label(row, text=p,
+                            font=FB, bg=SURF,
+                            fg=TEXT if ok else ERR)
+            name.pack(side="left")
+            if not ok:
+                # A recording that moved is pointed at where it is now.
+                find = tk.Label(row, text="LOCATE…", font=FL, bg=SURF,
+                                fg=ACCENT, cursor="hand2", padx=10)
+                find.pack(side="left")
+                name.config(cursor="hand2")
+                for w_ in (name, find):
+                    w_.bind("<Button-1>", lambda _e, s=session, q=p:
+                            self._pq_locate_media(s, q))
+
+    def _pq_locate_media(self, session, old):
+        """Point a recording the session can't find at where it is now.  The
+        transcript stands: it is the same recording.  The others missing are
+        looked for beside the one picked."""
+        new = filedialog.askopenfilename(
+            title="Locate {}".format(_file_name(old)),
+            filetypes=[("Media",
+                        "*.wav *.aif *.aiff *.bwf *.mp3 *.m4a *.flac "
+                        "*.mp4 *.mov *.mxf *.mkv *.avi *.m4v *.vob"),
+                       ("All", "*.*")])
+        if not new:
+            return
+        new = os.path.abspath(new)
+        if not is_media(new):
+            messagebox.showerror("Not a recording",
+                                 "That file is not audio or video:\n\n" + new)
+            return
+        if any(engines.span_key(p) == engines.span_key(new)
+               for p in session.get("media") or []):
+            messagebox.showinfo("Already in the session",
+                                "This session already uses that file.")
+            return
+        if _file_name(new).lower() != _file_name(old).lower() and not \
+                messagebox.askyesno(
+                    "A different name",
+                    "The session's recording was\n\n    {}\n\nand this one is"
+                    "\n\n    {}\n\nThe transcript only fits if they are the "
+                    "same recording.  Use it?".format(
+                        _file_name(old), _file_name(new))):
+            return
+        repoint_media(session, {old: new})
+        relink_media(session, os.path.dirname(new))
+        self._pq_save_session_file(session)
+        self._pq_render_media_list(session)
 
     def _pq_capture_text_state(self):
         """Snapshot the text widget's interactive state so a streaming
