@@ -12,6 +12,7 @@ and folds stems and split clips into one row per track:
     read(ptx_path) -> Report
         .cues           one Cue per APM track, in order of first use
         .others         names on the music tracks that are not APM's
+        .muted          Track I.D.s left out because every clip is muted
         .length         the programme's length in seconds
         .length_from    where that came from: a mix file's name, or ""
                         when it is the span of the session's clips
@@ -76,13 +77,14 @@ class Cue(object):
 
 
 class Report(object):
-    __slots__ = ("session", "cues", "others", "length", "length_from",
-                 "title", "date")
+    __slots__ = ("session", "cues", "others", "muted", "length",
+                 "length_from", "title", "date")
 
     def __init__(self, session):
         self.session = session
         self.cues = []
         self.others = []
+        self.muted = []             # Track I.D.s left out: every clip muted
         self.length = 0.0
         self.length_from = ""
         self.title = ""
@@ -273,9 +275,17 @@ def read(ptx_path, mix=True):
     music_tracks = set()
     lo, hi = None, 0.0
     placed = []
+    muted = {}
     for t, p in session.placements():
         c = p.clip
         if not c.length or ".grp" in c.name:
+            continue
+        if p.muted:
+            # A muted clip isn't heard: it is not reported and doesn't
+            # stretch the programme.
+            hit = track_id(c.name) or track_id(c.file_name)
+            if hit:
+                muted.setdefault(hit[0], hit[1])
             continue
         a = p.start / sr
         b = a + c.length / sr
@@ -303,6 +313,7 @@ def read(ptx_path, mix=True):
     for cue in rep.cues:
         cue.used = _union(spans[cue.code])
     rep.cues.sort(key=lambda q: q.first)
+    rep.muted = [tid for code, tid in muted.items() if code not in by]
     seen = set()
     for tname, c, hit in placed:
         if hit or tname not in music_tracks:
@@ -357,6 +368,8 @@ if __name__ == "__main__":
     for _c in _r.cues:
         print("  {:>8}  used {:>8}  {}".format(
             fmt_length(_c.first), fmt_length(_c.used), _c.track_id))
+    if _r.muted:
+        print("muted, left out:", ", ".join(_r.muted))
     if _r.others:
         print("on the music tracks, not APM:", ", ".join(_r.others[:20]))
     print()

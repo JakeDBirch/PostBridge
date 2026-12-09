@@ -212,6 +212,11 @@ class MusicReportMixin:
             box.insert("end", "{:>11}   {:>7}    {}\n".format(
                 music_report.fmt_length(c.first),
                 music_report.fmt_length(c.used), c.track_id))
+        if rep.muted:
+            box.insert("end", "\nMuted in the session (not reported):\n",
+                       "sub")
+            for n in rep.muted:
+                box.insert("end", "    {}\n".format(n), "sub")
         if rep.others:
             box.insert("end", "\nOn the same tracks, without an APM track "
                        "number (not reported):\n", "sub")

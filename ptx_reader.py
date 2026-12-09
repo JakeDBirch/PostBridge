@@ -9,8 +9,9 @@ PostBridge needs to see what Pro Tools did with an AAF it was given:
         .clips          every whole-file and trimmed clip: its name, the
                         file it plays, where in that file it starts
                         (src_start) and how long it is, in samples
-        .tracks         the audio tracks, each with the clips placed on it
-                        and where (Placement.start, in samples)
+        .tracks         the audio tracks, each with the clips placed on it,
+                        where (Placement.start, in samples) and whether
+                        the clip is muted (Placement.muted)
 
 The layout follows the open-source ptformat reader (Damien Zammit); the
 block numbers are the ones that reader names.  Sessions saved by Pro Tools
@@ -50,11 +51,12 @@ class Clip(object):
 
 class Placement(object):
     """A clip where it sits on a track."""
-    __slots__ = ("clip", "start")
+    __slots__ = ("clip", "start", "muted")
 
-    def __init__(self, clip, start):
+    def __init__(self, clip, start, muted=False):
         self.clip = clip
         self.start = start                  # samples from the session start
+        self.muted = muted                  # the clip itself is muted
 
     def __repr__(self):
         return "Placement({!r} at {})".format(self.clip.name, self.start)
@@ -256,7 +258,11 @@ def _read_tracks(d, top, clips):
                     idx = _u32(d, f.off + 4)
                     start = _u32(d, f.off + 9)
                     if idx < len(clips):
-                        t.placements.append(Placement(clips[idx], start))
+                        # Byte 2 is the clip's own mute (Ctrl+M), worked
+                        # out from a session's backups; ptformat doesn't
+                        # name it.
+                        t.placements.append(Placement(
+                            clips[idx], start, d[f.off + 2] == 0x01))
         break
     for t in tracks:
         t.placements.sort(key=lambda p: p.start)
@@ -294,4 +300,5 @@ if __name__ == "__main__":
     for _t in _s.tracks:
         print("{!r}: {} clips".format(_t.name, len(_t.placements)))
         for _p in _t.placements[:int(sys.argv[2]) if len(sys.argv) > 2 else 5]:
-            print("   {:>12}  {}".format(_p.start, _p.clip))
+            print("   {:>12}  {}{}".format(
+                _p.start, _p.clip, "  MUTED" if _p.muted else ""))

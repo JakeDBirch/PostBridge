@@ -33,7 +33,7 @@ def _s(text):
 
 def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE):
     """files: names.  clips: (name, file index, src start s, length s).
-    tracks: (name, [(clip index, start s, is_fade)])."""
+    tracks: (name, [(clip index, start s, is_fade[, is_muted])])."""
     body = _block(0x1028, b"\x00\x00" + struct.pack("<I", rate))
     names = _s("Audio Files") + b"\x00" * 9
     for f in files:
@@ -54,8 +54,10 @@ def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE):
         tlist += _block(0x1014, _s(name) + b"\x00" +
                         struct.pack("<IH", 1, ch))
         entries = b""
-        for idx, start, fade in placed:
-            sub = _block(0x104f, b"\x00\x00" + struct.pack("<I", idx) +
+        for idx, start, fade, *more in placed:
+            sub = _block(0x104f, (b"\x01\x00" if more and more[0]
+                                  else b"\x00\x00") +
+                         struct.pack("<I", idx) +
                          b"\x00" + struct.pack("<I", int(round(start * rate))))
             pad = bytearray(30)
             pad[46 - 2 - len(sub)] = 1 if fade else 0

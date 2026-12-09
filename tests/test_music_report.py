@@ -174,3 +174,26 @@ def test_the_screen_shows_and_copies_the_rows(tmp_path, monkeypatch):
         assert "couldn't be read" in app._mr_status.cget("text")
     finally:
         app.destroy()
+
+
+def test_muted_clips_are_not_reported(tmp_path):
+    files = [KING + "_APM.wav", "AURA_AURA_0016_00201_Grave_Robbers_APM.wav",
+             "01MIC1.wav"]
+    clips = [(KING + "_APM-01", 0, 0.0, 60.0),
+             (KING + "_APM-02", 0, 60.0, 30.0),
+             ("AURA_AURA_0016_00201_Grave_Robbers_APM-01", 1, 0.0, 40.0),
+             ("01MIC1.WAV-1", 2, 0.0, 300.0)]
+    tracks = [("VO", [(3, 0.0, False)]),
+              # One piece of a cue muted: the cue is still used, by the
+              # piece that plays.
+              ("Music 1", [(0, 10.0, False), (1, 100.0, False, True)]),
+              # Every piece muted, and past the end of everything heard.
+              ("Music 2", [(2, 400.0, False, True)])]
+    path = _ptx(str(tmp_path / "s.ptx"), files, clips, tracks)
+    rep = music_report.read(path, mix=False)
+    assert [c.track_id for c in rep.cues] == [KING + "_APM"]
+    assert (rep.cues[0].pieces, rep.cues[0].used) == (
+        1, pytest.approx(60.0, abs=0.01))
+    assert rep.muted == ["AURA_AURA_0016_00201_Grave_Robbers_APM"]
+    assert rep.length == pytest.approx(300.0, abs=0.01)
+    assert len(music_report.rows(rep)) == 1
