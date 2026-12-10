@@ -91,6 +91,16 @@ def test_an_unreadable_session_says_so(tmp_path):
         parsers.parse_aaf_session(str(bad))
 
 
+def test_drop_frame_is_read_from_the_session(tmp_path):
+    import ptx_reader
+    one = ("a.wav",), [("a-01", 0, 0.0, 5.0)], [("VO", [(0, 1.0, False)])]
+    for n, (tc, want) in enumerate((("24:00:00;00", True),
+                                    ("24:00:00:00", False), (None, None))):
+        path = _ptx(str(tmp_path / "s{}.ptx".format(n)), *one, timecode=tc)
+        assert ptx_reader.read_session(path).drop_frame is want
+        assert parsers.parse_aaf_session(path)["drop_frame"] is bool(want)
+
+
 # ── The app ────────────────────────────────────────────────────────────────
 class _Fx:
     def __init__(self, tmp_path, monkeypatch):

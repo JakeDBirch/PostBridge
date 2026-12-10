@@ -32,7 +32,7 @@ def _s(text):
 
 
 def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE,
-         alternates=None):
+         alternates=None, timecode=None):
     """files: names.  clips: (name, file index, src start s, length s).
     tracks: (name, [(clip index, start s, is_fade[, is_muted])]).
     alternates: names among `tracks` that are playlists no track is using;
@@ -76,6 +76,9 @@ def _ptx(path, files, clips, tracks, mention="", kind=0x05, rate=PT_RATE,
         body += _block(0x2107, b"", used)
     if mention:
         body += _block(0x2067, _s(mention))
+    if timecode:                    # "24:00:00;00": the session's format
+        body += _block(0x204d, struct.pack("<I", 5) + b"\x00" * 17 +
+                       _s(timecode))
     head = bytearray(0x14)
     head[0] = 0x03
     head[0x12], head[0x13] = kind, 0x2f

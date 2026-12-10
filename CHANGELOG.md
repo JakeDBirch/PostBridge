@@ -30,7 +30,8 @@
 - With an episode open and nothing linked yet, the file dialog opens on the episode's newest session.
 - A setup made from an AAF carries over: the sources go by the same names, so its videos and offsets land on the session. Checked on Backwoods University 40: all 688 clips of the session's VO, LAKE and GUEST tracks match Pro Tools' own AAF of them, source times identical.
 - **What differs from an AAF.** A clip is as long as it is on the track, fades inside it, so the picture cuts at the edit under a crossfade instead of at the fade's end. A muted clip is left out. Audio is looked for in the session's Audio Files folder, then anywhere under the session's folder.
-- **Not read:** the session's start timecode and drop-frame setting (the sequence starts at 00:00:00:00, non-drop; every session checked starts there), and a track's own mute button (untick the track).
+- **Drop-frame is read from the session**, so the sequence and the missing-video report count timecode the way Pro Tools shows it. Checked against the Session Info text of Gunfighters 14 (29.97 Drop Frame) and MERL Spoof (30 Frame).
+- **Not read:** the session's start timecode (the sequence starts at 00:00:00:00; every session checked starts there), and a track's own mute button (untick the track).
 
 ## December 8, 2026
 

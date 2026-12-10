@@ -2505,7 +2505,7 @@ def _parse_pt_session(ptx_path):
         where the edit is: no fade lengths to add;
       - a muted clip is left out, as it isn't heard;
       - the session's start timecode isn't read: the timeline starts at
-        00:00:00:00, non-drop.
+        00:00:00:00.  Drop-frame or not is read.
     """
     import ptx_reader
     session = ptx_reader.read_session(ptx_path)
@@ -2520,7 +2520,7 @@ def _parse_pt_session(ptx_path):
         "start_tc_secs":   0.0,
         "start_tc_frames": 0,
         "tc_fps":          0.0,
-        "drop_frame":      False,
+        "drop_frame":      bool(session.drop_frame),
         "pt_session":      True,
     }
     for track in session.tracks:

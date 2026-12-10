@@ -5,6 +5,8 @@ PostBridge needs to see what Pro Tools did with an AAF it was given:
 
     read_session(path) -> Session
         .sample_rate    the session's rate
+        .drop_frame     True when the session counts drop-frame timecode,
+                        False when it doesn't, None when the file doesn't say
         .audio_files    the file names in the clip list, in file order
         .clips          every whole-file and trimmed clip: its name, the
                         file it plays, where in that file it starts
@@ -22,6 +24,7 @@ block numbers are the ones that reader names.  Sessions saved by Pro Tools
     python ptx_reader.py session.ptx        prints what was read
 """
 
+import re
 import struct
 import sys
 
@@ -73,12 +76,13 @@ class Track(object):
 
 
 class Session(object):
-    __slots__ = ("path", "sample_rate", "audio_files", "clips", "tracks",
-                 "alternates")
+    __slots__ = ("path", "sample_rate", "drop_frame", "audio_files", "clips",
+                 "tracks", "alternates")
 
     def __init__(self, path):
         self.path = path
         self.sample_rate = 0
+        self.drop_frame = None
         self.audio_files = []
         self.clips = []
         self.tracks = []
@@ -296,6 +300,20 @@ def _read_tracks(d, top, clips):
             [t for t in tracks if t.name not in used])
 
 
+def _drop_frame(d, top):
+    """Whether the session counts drop-frame.  Block 0x204d holds the
+    timecode format and a timecode written in it ("24:00:00;00"): the
+    semicolon is drop-frame.  Worked out from sessions whose Session Info
+    text states the format (29.97 Drop Frame, 30 Frame); ptformat doesn't
+    name the block."""
+    for b in top:
+        if b.kind == 0x204d:
+            m = re.search(rb"\d\d:\d\d:\d\d([;:])\d\d",
+                          d[b.off:b.off + b.size])
+            return (m.group(1) == b";") if m else None
+    return None
+
+
 def read_session(path):
     """The Session in the .ptx file at path."""
     with open(path, "rb") as fh:
@@ -309,6 +327,7 @@ def read_session(path):
         if b.kind == 0x1028:
             s.sample_rate = _u32(d, b.off + 4)
             break
+    s.drop_frame = _drop_frame(d, top)
     try:
         s.audio_files = _read_files(d, top)
         s.clips = _read_clips(d, top, s.audio_files)
@@ -322,8 +341,11 @@ def read_session(path):
 
 if __name__ == "__main__":
     _s = read_session(sys.argv[1])
-    print("{} Hz, {} files, {} clips".format(
-        _s.sample_rate, len(_s.audio_files), len(_s.clips)))
+    print("{} Hz, {}, {} files, {} clips".format(
+        _s.sample_rate,
+        {True: "drop-frame", False: "non-drop"}.get(_s.drop_frame,
+                                                    "timecode format unknown"),
+        len(_s.audio_files), len(_s.clips)))
     for _t in _s.tracks:
         print("{!r}: {} clips".format(_t.name, len(_t.placements)))
         for _p in _t.placements[:int(sys.argv[2]) if len(sys.argv) > 2 else 5]:
