@@ -561,11 +561,36 @@ class AafWorkflowMixin:
                 getattr(self, "_aaf_path", None) or ""))
             kept = [n for n in (getattr(self, "_aaf_pt_tracks", None) or [])
                     if n in names] if same else []
-        return self._aaf_pick_pt_tracks(path, parsed, kept or None)
+        chosen = self._aaf_pick_pt_tracks(
+            path, parsed, kept or self._aaf_pt_first_ticks(parsed))
+        if chosen:
+            self._aaf_pt_remember(names, chosen)
+        return chosen
+
+    def _aaf_pt_first_ticks(self, parsed):
+        """The tracks ticked for a session not opened before: the ones
+        chosen by name in other sessions (a show's VO and DIALOG are called
+        the same every episode), else the mono ones."""
+        known = set(getattr(self, "_prefs", {}).get("pt_tracks_chosen") or [])
+        hit = [t["name"] for t in parsed["tracks"]
+               if t["name"].strip().lower() in known]
+        return hit or self._aaf_pt_default_tracks(parsed)
+
+    def _aaf_pt_remember(self, offered, chosen):
+        """Keep the names chosen, and forget the ones offered and left out."""
+        key = lambda n: n.strip().lower()
+        known = set(getattr(self, "_prefs", {}).get("pt_tracks_chosen") or [])
+        known -= {key(n) for n in offered}
+        known |= {key(n) for n in chosen}
+        try:
+            self._prefs["pt_tracks_chosen"] = sorted(known)
+            self._save_prefs()
+        except Exception as e:
+            print("Track choice not remembered: {}".format(e))
 
     @staticmethod
     def _aaf_pt_default_tracks(parsed):
-        """The tracks ticked the first time: the mono ones, which is where
+        """The tracks ticked when no choice is remembered: the mono ones, which is where
         the people talking are.  Music and effects sit on stereo tracks,
         whose clips Pro Tools names ".L"."""
         mono = [t["name"] for t in parsed["tracks"]
@@ -589,9 +614,10 @@ class AafWorkflowMixin:
         tk.Label(win, text="Which tracks?", font=FH,
                  bg=BG, fg=TEXT, padx=20).pack(anchor="w", pady=(14, 2))
         tk.Label(win,
-                 text=("{}\n\nTick the tracks the picture follows: the "
-                       "people talking.  Leave out music, effects and "
-                       "any track that is muted or unused.").format(
+                 text=("{}\n\nTick only the tracks the picture follows: "
+                       "the people talking.  Leave out music, effects and "
+                       "any track that is muted or unused.  Tracks ticked "
+                       "here are ticked by name next time.").format(
                            os.path.basename(path)),
                  font=FB, bg=BG, fg=SUB, padx=20, wraplength=520,
                  justify="left").pack(anchor="w", pady=(0, 8))

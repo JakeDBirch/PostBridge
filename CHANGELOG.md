@@ -25,7 +25,7 @@
 
 ### AAF → XML reads the Pro Tools session itself
 - **Open the `.ptx` in place of an AAF.** Convert AAF → XML, its Step 1 and the episode's AAF → XML row take a Pro Tools session file as well as an AAF, so the picture can be conformed when Pro Tools won't export one. Save in Pro Tools first: the session is read as last saved, and nothing is written to it.
-- **Pick the tracks.** A session holds every track, where an AAF held the ones selected at export, so opening one asks which tracks the picture follows. The mono tracks are ticked to start with. The choice is kept in the setup; a saved setup opens without asking.
+- **Pick the tracks.** A session holds every track, where an AAF held the ones selected at export, so opening one asks which tracks the picture follows. The tracks you ticked in other sessions are ticked by name (a show's VO and DIALOG are called the same every episode); with none remembered, the mono tracks are. The choice is kept in the setup; a saved setup opens without asking.
 - **READ SESSION AGAIN…** (where REIMPORT AAF… was) reads the session after a re-cut and keeps the setup: videos, sync, offsets. It asks for the tracks again with the ones in use ticked, since tracks may have been added.
 - With an episode open and nothing linked yet, the file dialog opens on the episode's newest session.
 - A setup made from an AAF carries over: the sources go by the same names, so its videos and offsets land on the session. Checked on Backwoods University 40: all 688 clips of the session's VO, LAKE and GUEST tracks match Pro Tools' own AAF of them, source times identical.

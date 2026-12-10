@@ -140,7 +140,7 @@ def test_opening_a_session_asks_for_its_tracks(fx, tmp_path):
     app = fx.app
     path = _session(tmp_path)
     app._aaf_load(path); _pump(app, 15)
-    assert fx.asked == [None]                 # first time: the defaults
+    assert fx.asked == [["HOST", "GUEST"]]    # first time: the mono tracks
     assert [t["name"] for t in app._aaf_data["tracks"]] == ["HOST", "GUEST"]
     assert app._aaf_sources == ["elsewhere", "guest", "host"]
     assert app._aaf_source_media["host"].endswith("host.wav")
@@ -151,6 +151,21 @@ def test_opening_a_session_asks_for_its_tracks(fx, tmp_path):
 def test_the_first_ticks_are_the_mono_tracks(fx, tmp_path):
     parsed = parsers.parse_aaf_session(_session(tmp_path))
     assert fx.app._aaf_pt_default_tracks(parsed) == ["HOST", "GUEST"]
+
+
+def test_tracks_chosen_before_are_ticked_by_name_next_time(fx, tmp_path):
+    app = fx.app
+    fx.answer = ["GUEST"]                     # HOST and MUSIC left out
+    app._aaf_load(_session(tmp_path)); _pump(app, 15)
+    assert app._prefs["pt_tracks_chosen"] == ["guest"]
+    other = _session(tmp_path / "next episode", extra_track=True)
+    fx.asked[:] = []
+    app._aaf_load(other); _pump(app, 15)
+    assert fx.asked == [["GUEST"]]
+    # A session with none of the remembered names: the mono tracks again.
+    app._prefs["pt_tracks_chosen"] = ["narrator"]
+    parsed = parsers.parse_aaf_session(other)
+    assert app._aaf_pt_first_ticks(parsed) == ["HOST", "GUEST", "CALLER"]
 
 
 def test_backing_out_of_the_tracks_opens_nothing(fx, tmp_path):
