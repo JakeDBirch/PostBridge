@@ -15,6 +15,14 @@
 - **Only the playlist a track is playing is read.** Alternate playlists, and playlists Pro Tools keeps from deleted tracks, are left out; before, their clips were read as if on a track. The same holds for the Pro Tools check and Read Pro Tools edits.
 - **Not read:** a track's own mute button. Music on a muted track is reported as used. Clips on the music tracks without an APM track number are listed under the rows and left out of them.
 
+## December 10, 2026
+
+### Assembly: bigger edge targets, and a fade that stays on its audio
+- Each side of a boundary is a wider target (up to 12 px inside its region, less on a narrow one so its middle can still be grabbed) and has its own pointer: an arrow against a bar on the right for the end of the region before, on the left for the start of the region after. Hold Shift where two regions butt and it becomes the double arrow, for rolling both; it changes as Shift goes down, without moving the mouse.
+- Trimming an edge no longer carries its fade along at a fixed length. The fade's other end stays on the audio it was on: open the edge out and the fade is that much longer, trim it in and it is shorter. At a crossfade the same holds for the side being trimmed; the other side isn't touched.
+- Trim an edge past the end of its fade and the fade is gone: the edge goes back to the default fade.
+- An edge with no fade gets none from a trim. Rolling a boundary (Shift) and slipping a region still carry their fades as they are.
+
 ## December 8, 2026
 
 ### Playback: no stutter while a transcription pass runs

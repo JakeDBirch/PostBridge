@@ -53,7 +53,11 @@ AAF:
   * drag a pull's edge, or either side of a cut or split inside it, to
     trim -- shuffle-style, so everything after it moves up or back.  An edge
     snaps to where speech starts and stops, and to the playhead, as in the
-    waveform editor (the ticks on the track); Ctrl places it freely;
+    waveform editor (the ticks on the track); Ctrl places it freely.  An
+    edge is taken up to EDGE_PX inside its region, and the pointer says
+    which side of a boundary that is.  A fade's far end stays on its audio
+    through a trim (_fade_pin): the fade grows as the edge opens out and
+    shrinks as it comes in, and past that end the edge takes the default;
   * hold Shift and nothing after the edit moves.  Shift-drag a boundary
     where two regions butt -- either side of it -- or the silence between
     two, to roll it: the out before and the in after move together by the
@@ -159,6 +163,8 @@ LAYOUT_V    = 3       # the controls became a palette: no panel dividers kept
 _PALETTE_OPEN = ("EDIT",)
 EXCISED_MAX_S = 30.0
 CUT_EDGE_PX = 14
+EDGE_PX     = 12      # this far inside a region, a press takes its edge ...
+EDGE_SHARE  = 0.3     # ... but no more than this much of a narrow region
 HEAL_CONTINUOUS_S = 0.02   # a pull boundary this close in the recording is one stretch
 HEAL_PX     = 12
 VZOOM_PER_PX = 1.01   # a pixel's drag up or down zooms this much      # H takes a join no further than this from the insertion point
@@ -1248,6 +1254,21 @@ class AssemblyWindow(object):
         self.ov.bind("<Configure>", lambda e: self._draw_overview())
         self.cv.bind("<Button-1>", self._on_track_press)
         self.cv.bind("<Shift-Button-1>", self._on_track_press)
+        for key_ in ("Shift_L", "Shift_R"):
+            self.cv.bind("<KeyPress-{}>".format(key_),
+                         lambda _e: self._on_shift(True))
+            self.cv.bind("<KeyRelease-{}>".format(key_),
+                         lambda _e: self._on_shift(False))
+        # A cursor per side of a boundary, where this Tk has them.
+        self._cur_in = self._cur_out = "sb_h_double_arrow"
+        was = self.cv.cget("cursor")
+        try:
+            self.cv.config(cursor="left_side")
+            self.cv.config(cursor="right_side")
+            self._cur_in, self._cur_out = "left_side", "right_side"
+        except tk.TclError:
+            pass
+        self.cv.config(cursor=was)
         self.cv.bind("<B1-Motion>", self._on_track_drag)
         self.cv.bind("<ButtonRelease-1>", self._on_track_release)
         self.cv.bind("<Motion>", self._on_motion)
@@ -1585,7 +1606,12 @@ class AssemblyWindow(object):
             "Top half of a region: select (click = insertion point, drag = "
             "highlight).  Bottom half: grab (click = region, drag = move, "
             "double-click = show the surrounding audio).  Edge: trim, into "
-            "the dimmed audio too.  Dimmed: click to listen from there, "
+            "the dimmed audio too -- the pointer shows which side of a "
+            "boundary it has, and Shift takes both (the double arrow).  "
+            "A fade's other end stays on its audio through a trim: open "
+            "the edge out and the fade is longer, trim past it and the "
+            "edge is back on the default.  "
+            "Dimmed: click to listen from there, "
             "drag a cut to move both its edges, double-click it to bring "
             "it back.  Gap: drag to "
             "retime.  Flag: drag, double-click to name, Ctrl+click or "
@@ -4703,6 +4729,9 @@ class AssemblyWindow(object):
                 xi, xo = self._x(tl), self._x(tl + du)
                 # Inside the segment only, so the two sides of a cut stay
                 # separate; a pull's outer edges also take a little slack.
+                # A wide target, but the middle of a narrow region is still
+                # the region's.
+                reach = min(EDGE_PX, max(4.0, (xo - xi) * EDGE_SHARE))
                 if xi - (3 if k == 0 else 0) <= x <= xi + reach:
                     d = abs(x - xi)
                     if best is None or d < best[0]:
@@ -4761,8 +4790,12 @@ class AssemblyWindow(object):
                 self._show_joint(j)
             else:
                 self._update_status()
+        self._pointer = (e.x, e.y)
         kind, c, k = self._hit(e.x, e.y)
-        cur = {"in": "sb_h_double_arrow", "out": "sb_h_double_arrow",
+        # An edge shows which side of the boundary it is: the right side of
+        # the region before it, or the left side of the one after.  Shift
+        # over two that butt takes both (the roll): the double arrow.
+        cur = {"in": self._cur_in, "out": self._cur_out,
                "gap": "sb_h_double_arrow", "marker": "sb_h_double_arrow",
                "select": "xterm", "grab": "fleur",
                "ruler": "hand2", "ghost": "xterm",
@@ -4773,10 +4806,12 @@ class AssemblyWindow(object):
             cur = "size_ne_sw" if k[1] == "in" else "size_nw_se"
         if kind == "ghost" and k[3] == "cut":
             cur = "sb_h_double_arrow"        # a cut drags
+        seam = self._roll_at(e, kind, c, k)
+        if seam is not None:
+            cur = "sb_h_double_arrow"
         if self.cv.cget("cursor") != cur:
             self.cv.config(cursor=cur)
         self.cv.delete("hover")
-        seam = self._roll_at(e, kind, c, k)
         if seam is not None:
             # Shift on a seam: both sides light, as both will move.
             y0, y1 = self._track_box()
@@ -4791,6 +4826,18 @@ class AssemblyWindow(object):
             y0, y1 = self._track_box()
             self.cv.create_line(hx, y0, hx, y1, fill=ACCENT, width=2,
                                 tags=("hover",))
+
+    def _on_shift(self, down):
+        """Shift went down or up with the pointer over the track: the
+        cursor and the lit edges are what a press would take now."""
+        at = getattr(self, "_pointer", None)
+        if at is None or self._drag is not None:
+            return
+
+        class _At(object):
+            x, y = at
+            state = 0x0001 if down else 0
+        self._on_motion(_At())
 
     def _on_track_press(self, e):
         self.cv.focus_set()
@@ -4881,6 +4928,8 @@ class AssemblyWindow(object):
                 if across is not None:
                     rc, rk = (across if kind == "out" else (c, k))
                     self._drag["hold"] = self._space(rc.order, rk)
+            self._drag["pin"] = self._fade_pin(
+                c, k, kind, self._drag.get("hold") is not None)
             self.select(c.order)
             return
         if kind == "select":
@@ -5197,7 +5246,73 @@ class AssemblyWindow(object):
             for o, f in self._space_override(d["hold"],
                                              self._held_silence(d)).items():
                 over.setdefault(o, {}).update(f)
+        rows = {r.get("order"): r for r in self.app.results or ()}
+        for order, side, src, secs in self._pinned_fades(d):
+            r = rows.get(order)
+            if r is None:
+                continue
+            f = over.setdefault(order, {})
+            tmp = {"fades": [dict(m) for m in f.get("fades",
+                                                   r.get("fades") or ())]}
+            engines.set_edge_fade(tmp, side, src, secs)
+            f["fades"] = tmp.get("fades", [])
         return over
+
+    # A trim moves the edge, not the fade's other end: that stays on the
+    # audio it was on, so opening an edge out lengthens its fade and
+    # trimming it in shortens it.  Trimmed past that end, the fade is gone
+    # and the edge is back on the default.
+    def _fade_pin(self, c, k, side, held):
+        """What a trim of this edge holds still, from before the drag:
+        None when there is no fade there to hold."""
+        shapes = getattr(c, "shapes", None) or ()
+        if k >= len(shapes) or len(c.segments) != len(c.pieces):
+            return None
+        shape = shapes[k][0 if side == "in" else 1]
+        src = c.segments[k][0 if side == "in" else 1]
+        mine = (c.order, side, src)
+        own = engines._edge_fade_entry(c.res, side, src)
+        if shape[0] == "x" and not held and shape[1] + shape[2] > 0:
+            other = [e for e in self._fade_edges(c, k, side)
+                     if e[1] != side]
+            if other:
+                # A crossfade runs `pre` before the cut and `post` after.
+                # The part over this region's audio is the other edge's
+                # fade (half of it); this edge's sets the part over the
+                # other region, which a trim here doesn't move.
+                pre, post = shape[1], shape[2]
+                return {"kind": "x", "edge": mine, "other": other[0],
+                        "keep": 2 * (pre if side == "in" else post),
+                        "half": post if side == "in" else pre}
+        if shape[0] == "f" and (shape[1] > 0 or own is not None):
+            return {"kind": "f", "edge": mine, "len": shape[1]}
+        return None
+
+    def _pinned_fades(self, d):
+        """The fades a trim leaves, as [(order, side, source time, seconds
+        or None)] to set in that order (engines.set_edge_fade) -- nothing
+        for an edge with no fade, or one that hasn't moved."""
+        pin = d.get("pin")
+        if pin is None or "value" not in d or d["k"] >= len(d["value"]):
+            return []
+        order, side, src0 = pin["edge"]
+        src = d["value"][d["k"]][0 if side == "in" else 1]
+        # How much more of the region's audio there is at this edge now.
+        more = (src0 - src) if side == "in" else (src - src0)
+        if abs(more) < 1e-6:
+            return []
+        ops = [(order, side, src0, None)]
+        if pin["kind"] == "f":
+            secs = pin["len"] + more if pin["len"] > 0 else 0.0
+            if pin["len"] > 0 and secs <= 1e-4:
+                secs = None                  # trimmed past it: the default
+            return ops + [(order, side, src, secs)]
+        half = pin["half"] + more
+        if half <= 1e-4:                     # past the crossfade's end
+            return ops + [(order, side, src, None),
+                          pin["other"] + (None,)]
+        return ops + [(order, side, src, pin["keep"]),
+                      pin["other"] + (min(2 * half, FADE_MAX),)]
 
     # A "space" is the silence in front of one region, which is what
     # moving that region changes: {"order", "k", "owner", "value"}, and for
@@ -5370,7 +5485,12 @@ class AssemblyWindow(object):
         else:
             segs, gaps = _tidy(d["value"], d["gaps0"])
             if segs and (segs, gaps) != _tidy(d["segs0"], d["gaps0"]):
-                self.app._assembly_set_segments(d["order"], segs, gaps)
+                fades = self._pinned_fades(d)
+                if fades:
+                    self.app._assembly_edit_many({d["order"]: (segs, gaps)},
+                                                 fades=fades)
+                else:
+                    self.app._assembly_set_segments(d["order"], segs, gaps)
         self.refresh()
         self._park_at_edit(d)
 
@@ -5391,15 +5511,20 @@ class AssemblyWindow(object):
         if d["value"] == [tuple(s) for s in d["segs0"]]:
             return
         hold, sil = d["hold"], self._held_silence(d)
+        fades = self._pinned_fades(d)
         if hold["k"] == 0:
             self.app._assembly_edit_many(
                 {d["order"]: _tidy(d["value"], d["gaps0"])},
-                gaps_after={hold["owner"]: sil})
+                gaps_after={hold["owner"]: sil}, fades=fades)
             return
         gaps = list(hold["gaps"])
         gaps[hold["k"] - 1] = sil
         segs, gaps = _tidy(d["value"], gaps)
-        self.app._assembly_set_segments(d["order"], segs, gaps)
+        if fades:
+            self.app._assembly_edit_many({d["order"]: (segs, gaps)},
+                                         fades=fades)
+        else:
+            self.app._assembly_set_segments(d["order"], segs, gaps)
 
     def _park_at_edit(self, d):
         """After an edit the insertion point sits on the new seam, so

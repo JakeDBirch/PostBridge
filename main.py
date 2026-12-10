@@ -9532,11 +9532,13 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             e["toggle_ignore_fn"]()
 
     def _assembly_edit_many(self, edits, ignores=(), unignores=(),
-                            gaps_after=None):
+                            gaps_after=None, fades=()):
         """One edit across pulls, as one undo step: {order: (segments, gaps)}
         (gaps None: the card's accept carries the join silences over), plus
-        pulls to IGNORE and to bring back, and {order: seconds} of silence
-        after pulls (gap_after_s, as _assembly_set_gap sets it)."""
+        pulls to IGNORE and to bring back, {order: seconds} of silence
+        after pulls (gap_after_s, as _assembly_set_gap sets it), and edge
+        fades to set once the segments are in -- [(order, side, source
+        time, seconds or None)], in order (engines.set_edge_fade)."""
         self._s4_push_undo()
         self._s4_undo_hold = True
         try:
@@ -9552,9 +9554,13 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                 self._assembly_ignore(order)
             for order in unignores:
                 self._assembly_unignore(order)
+            rows = {r.get("order"): r for r in self.results}
+            for order, side, t, secs in fades:
+                if order in rows:
+                    engines.set_edge_fade(rows[order], side, t, secs)
         finally:
             self._s4_undo_hold = False
-        if gaps_after:
+        if gaps_after or fades:
             self._s4_save()
 
     def _assembly_set_markers(self, changes):

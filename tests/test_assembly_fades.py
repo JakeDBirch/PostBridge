@@ -572,3 +572,151 @@ def test_a_highlighted_fade_is_as_long_as_the_highlight(view):  # noqa: F811
     win._range = (1, 2.2, 4.3)                  # 1.8 s off its end
     win.apply_fade()
     assert _fade_of(app, 1, "out") == [pytest.approx(1.8)]
+
+
+# ── A trim holds the fade's other end on its audio ───────────────────────────
+
+CTRL = 0x0004                                 # places an edge freely: no snap
+
+
+def _trim(win, order, k, side, secs):
+    """Drag region k's edge by `secs` of timeline (later is positive)."""
+    c = win._clip(order)
+    tl, du, _si = c.pieces[k]
+    _y0, y1 = win._track_box()
+    x = win._x(tl) + 2 if side == "in" else win._x(tl + du) - 2
+    assert win._hit(x, y1 - 10)[0] == side
+    win._on_track_press(_Ev(x, y1 - 10))
+    win._on_track_drag(_Ev(x + secs * win.pps, y1 - 10, CTRL))
+    win._on_track_release(_Ev(x + secs * win.pps, y1 - 10, CTRL))
+
+
+def _fades(app, order):
+    return sorted((m["side"], m["src"], m["len"])
+                  for m in _res(app, order).get("fades", ()))
+
+
+def test_trimming_an_edge_in_shortens_its_fade_and_out_lengthens_it(view):  # noqa: F811
+    app, win = view
+    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)   # ends at 13.5 s
+    win.refresh()
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    depth = len(app._s4_undo_stack)
+    _trim(win, 1, 0, "out", -0.2)
+    assert _res(app, 1)["segments"][0][1] == pytest.approx(13.8)
+    assert _fades(app, 1) == [("out", pytest.approx(13.8), pytest.approx(0.3))]
+    assert len(app._s4_undo_stack) == depth + 1             # one step
+    _trim(win, 1, 0, "out", 0.1)                            # and back out
+    assert _fades(app, 1) == [("out", pytest.approx(13.9), pytest.approx(0.4))]
+    # The fade in at the other end, the same way round.
+    engines.set_edge_fade(_res(app, 1), "in", 10.0, 0.5)    # ends at 10.5 s
+    win.refresh()
+    _trim(win, 1, 0, "in", 0.2)
+    assert ("in", pytest.approx(10.2), pytest.approx(0.3)) in _fades(app, 1)
+
+
+def test_an_edge_trimmed_past_its_fade_is_back_on_the_default(view):  # noqa: F811
+    app, win = view
+    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)
+    win.refresh()
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    _trim(win, 1, 0, "out", -0.7)
+    assert _res(app, 1)["segments"][0][1] == pytest.approx(13.3)
+    assert _fades(app, 1) == []
+
+
+def test_an_edge_with_no_fade_gets_none_from_a_trim(view):  # noqa: F811
+    app, win = view
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    _trim(win, 1, 0, "out", -0.5)
+    assert _fades(app, 1) == []
+    # ...and one set to a hard cut stays a hard cut, further than it rode.
+    engines.set_edge_fade(_res(app, 1), "out", 13.5, 0.0)
+    app.fade_var.set(0.100)
+    win.refresh()
+    _trim(win, 1, 0, "out", -0.5)
+    assert _fades(app, 1) == [("out", pytest.approx(13.0), 0.0)]
+
+
+def test_trimming_one_side_of_a_crossfade_moves_only_the_cut(view):  # noqa: F811
+    app, win = view
+    _res(app, 1)["segments"] = [(10.0, 11.0), (12.0, 14.0)]
+    app.fade_var.set(0.400)                     # 0.2 s either side of the cut
+    win.refresh()
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.2))
+    # The right side's in, 0.1 s later: its audio slides up to the cut, and
+    # the crossfade's end -- at 12.2 s of it -- comes 0.1 s nearer.
+    _trim(win, 1, 1, "in", 0.1)
+    assert _res(app, 1)["segments"][1][0] == pytest.approx(12.1)
+    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.1))
+    # Opened out 0.3 s: the end is where it was, 0.4 s after the cut now.
+    _trim(win, 1, 1, "in", -0.3)
+    assert _res(app, 1)["segments"][1][0] == pytest.approx(11.8)
+    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.4))
+    # The left side's out, 0.1 s earlier: the part before the cut shortens.
+    _trim(win, 1, 0, "out", -0.1)
+    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.1), pytest.approx(0.4))
+    # Trimmed past the crossfade's end on its side: the default again.
+    _trim(win, 1, 1, "in", 0.6)
+    assert _fades(app, 1) == []
+    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.2))
+
+
+def test_the_fade_follows_the_edge_while_it_is_dragged(view):  # noqa: F811
+    app, win = view
+    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)
+    win.refresh()
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    _y0, y1 = win._track_box()
+    x = win._x(4.0) - 2
+    win._on_track_press(_Ev(x, y1 - 10))
+    win._on_track_drag(_Ev(x - 20, y1 - 10, CTRL))
+    assert win._clip(1).shapes[0][1] == ("f", pytest.approx(0.3))
+    assert _fades(app, 1) == [("out", 14.0, 0.5)]           # nothing kept yet
+    win._on_track_release(_Ev(x, y1 - 10, CTRL))
+
+
+# ── The edges' targets and pointers ──────────────────────────────────────────
+
+def test_each_side_of_a_boundary_is_a_wide_target_with_its_own_pointer(view):  # noqa: F811
+    import assembly_view
+    app, win = view
+    _res(app, 1)["segments"] = [(10.0, 11.0), (12.0, 14.0)]
+    win.refresh()
+    win.restore_view(100.0, 0.0, 0.0)
+    win.redraw()
+    _y0, y1 = win._track_box()
+    y, cut = y1 - 10, win._x(1.0)
+    assert win._cur_in != win._cur_out
+    for dx in (1, assembly_view.EDGE_PX - 1):
+        assert win._hit(cut - dx, y)[0] == "out"
+        assert win._hit(cut + dx, y)[0] == "in"
+    assert win._hit(cut - assembly_view.EDGE_PX - 3, y)[0] == "grab"
+    win._on_motion(_Ev(cut - 8, y))
+    assert win.cv.cget("cursor") == win._cur_out
+    win._on_motion(_Ev(cut + 8, y))
+    assert win.cv.cget("cursor") == win._cur_in
+    # Shift, there: both sides at once -- with the pointer where it is.
+    win._on_shift(True)
+    assert win.cv.cget("cursor") == "sb_h_double_arrow"
+    assert len(win.cv.find_withtag("hover")) == 2
+    win._on_shift(False)
+    assert win.cv.cget("cursor") == win._cur_in
+
+
+def test_a_narrow_region_keeps_its_middle(view):  # noqa: F811
+    app, win = view
+    win.restore_view(5.0, 0.0, 0.0)             # pull 2: 2 s, 10 px wide
+    win.redraw()
+    _y0, y1 = win._track_box()
+    c = win._clip(2)
+    mid = win._x((c.start + c.end) / 2.0)
+    assert win._hit(mid, y1 - 10)[0] == "grab"
+    assert win._hit(win._x(c.start) + 2, y1 - 10)[0] == "in"
+    assert win._hit(win._x(c.end) - 2, y1 - 10)[0] == "out"
