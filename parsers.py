@@ -2453,12 +2453,101 @@ def parse_aaf_session(aaf_path):
         key = None
     parsed = _aaf_parse_cache.get(key) if key else None
     if parsed is None:
-        parsed = _parse_aaf_session_uncached(aaf_path)
+        parsed = (_parse_pt_session(aaf_path) if is_pt_session(aaf_path)
+                  else _parse_aaf_session_uncached(aaf_path))
         if key:
             _aaf_parse_cache.clear()   # every flow works on one AAF at a time
             _aaf_parse_cache[key] = parsed
     # Callers own what they get back; the cached copy must stay pristine.
     return copy.deepcopy(parsed)
+
+
+def is_pt_session(path):
+    """True for a Pro Tools session file, which AAF → XML reads in place of
+    an AAF exported from it."""
+    return str(path or "").lower().endswith(".ptx")
+
+
+def _pt_audio_finder(ptx_path):
+    """name -> the path of that audio file of the session, or "".  Pro Tools
+    keeps a session's audio in the Audio Files folder beside it; a file
+    that isn't there is looked for anywhere under the session's folder."""
+    folder = os.path.dirname(os.path.abspath(ptx_path))
+    index = {}
+
+    def find(name):
+        if not name:
+            return ""
+        direct = os.path.join(folder, "Audio Files", name)
+        if os.path.isfile(direct):
+            return direct
+        if not index:
+            index[""] = ""                # walked, even if nothing is found
+            for root, dirs, files in os.walk(folder):
+                dirs[:] = [d for d in dirs
+                           if d.lower() != "session file backups"]
+                for fn in files:
+                    index.setdefault(fn.lower(), os.path.join(root, fn))
+        return index.get(name.lower(), "")
+
+    return find
+
+
+def _parse_pt_session(ptx_path):
+    """A Pro Tools session file in the form _parse_aaf_session_uncached
+    gives for an AAF, so AAF → XML runs straight from the session.
+
+    What differs from an AAF of the same session:
+      - every track the session is playing comes back, where an AAF holds
+        the tracks chosen at export; the caller picks ("pt_session" is True
+        so it knows to ask);
+      - a clip is as long as it is on the track, its fades inside it, cut
+        where the edit is: no fade lengths to add;
+      - a muted clip is left out, as it isn't heard;
+      - the session's start timecode isn't read: the timeline starts at
+        00:00:00:00, non-drop.
+    """
+    import ptx_reader
+    session = ptx_reader.read_session(ptx_path)
+    rate = float(session.sample_rate)
+    find = _pt_audio_finder(ptx_path)
+    result = {
+        "session_name":    os.path.splitext(os.path.basename(ptx_path))[0],
+        "fps":             29.97,
+        "sample_rate":     int(session.sample_rate),
+        "tracks":          [],
+        "markers":         [],
+        "start_tc_secs":   0.0,
+        "start_tc_frames": 0,
+        "tc_fps":          0.0,
+        "drop_frame":      False,
+        "pt_session":      True,
+    }
+    for track in session.tracks:
+        clips = []
+        for placed in track.placements:
+            clip = placed.clip
+            if placed.muted or clip.length <= 0:
+                continue
+            if get_clip_base_name(clip.name) is None:
+                continue
+            start = placed.start / rate
+            dur = clip.length / rate
+            src_in = clip.src_start / rate
+            clips.append({
+                "clip_name":     clip.name,
+                "start_secs":    start,
+                "end_secs":      start + dur,
+                "src_in_secs":   src_in,
+                "src_out_secs":  src_in + dur,
+                "state":         "Unmuted",
+                "source_file":   find(clip.file_name),
+                "fade_in_secs":  0.0,
+                "fade_out_secs": 0.0,
+            })
+        if clips:
+            result["tracks"].append({"name": track.name, "clips": clips})
+    return result
 
 
 def _parse_aaf_session_uncached(aaf_path):

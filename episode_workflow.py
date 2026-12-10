@@ -526,7 +526,7 @@ class EpisodeWorkflowMixin:
              self._ep_launch_s2s),
             ("AAF → XML",
              os.path.basename(links.get("aaf") or "")
-             or "choose the AAF when you open it",
+             or "choose the Pro Tools session when you open it",
              self._ep_launch_aaf),
         ]
         for label, note, cmd in rows:
@@ -1895,11 +1895,19 @@ class EpisodeWorkflowMixin:
             return
         aaf = EP.absp(ep, links.get("aaf"))
         if not (aaf and os.path.isfile(aaf)):
+            # The episode's own Pro Tools session is what gets read: the
+            # dialog opens on the one saved last.
+            from aaf_workflow import PT_SOURCE_TYPES
+            import music_report
+            ptx = music_report.find_session(ep["root"])
             aaf = filedialog.askopenfilename(
-                title="Open AAF", initialdir=ep["root"],
-                filetypes=[("AAF", "*.aaf"), ("All", "*.*")])
+                title="Open the Pro Tools session (or an AAF)",
+                initialdir=os.path.dirname(ptx) if ptx else ep["root"],
+                initialfile=os.path.basename(ptx) if ptx else "",
+                filetypes=PT_SOURCE_TYPES)
             if not aaf:
                 return
+            aaf = os.path.normpath(aaf)
             links["aaf"] = EP.rel(ep, aaf)
             EP.save(ep)
         self._ep_open_aaf(aaf)
@@ -1917,7 +1925,7 @@ class EpisodeWorkflowMixin:
         btn = getattr(self, "_ep_aaf_btn", None)
         try:
             label = btn.cget("text")
-            btn.config(text="OPENING AAF…")
+            btn.config(text="OPENING…")
         except (AttributeError, tk.TclError):
             btn = None
 

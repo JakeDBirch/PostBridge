@@ -899,8 +899,8 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
              HAS_WHISPER),
             ("Convert AAF \u2192 XML",
              "pt_xml",
-             "Parse an AAF, match clips to video files by source name, "
-             "and generate XML.",
+             "Read a Pro Tools session (or an AAF from it), match clips "
+             "to video files by source name, and generate XML.",
              HAS_AAF),
             ("Music Report",
              "music_report",
@@ -1062,9 +1062,10 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                 return
             self._load_script(path)
         elif key == "pt_xml":
+            from aaf_workflow import PT_SOURCE_TYPES
             path = filedialog.askopenfilename(
-                title="Open AAF",
-                filetypes=[("AAF", "*.aaf"), ("All", "*.*")])
+                title="Open a Pro Tools session or an AAF",
+                filetypes=PT_SOURCE_TYPES)
             if not path:
                 self.workflow = None   # user cancelled — stay on home
                 return
@@ -4606,8 +4607,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             aaf_path = data.get("aaf", "")
             if not aaf_path or not os.path.isfile(aaf_path):
                 messagebox.showerror(
-                    "AAF not found",
-                    "The AAF file referenced by this setup could not be found:\n\n"
+                    "Session or AAF not found",
+                    "The Pro Tools session or AAF this setup reads could "
+                    "not be found:\n\n"
                     "{}".format(aaf_path or "(none)"))
                 return
             self._pending_aaf_setup = data   # _aaf_step2 will restore after init

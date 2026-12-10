@@ -23,6 +23,15 @@
 - Trim an edge past the end of its fade and the fade is gone: the edge goes back to the default fade.
 - An edge with no fade gets none from a trim. Rolling a boundary (Shift) and slipping a region still carry their fades as they are.
 
+### AAF → XML reads the Pro Tools session itself
+- **Open the `.ptx` in place of an AAF.** Convert AAF → XML, its Step 1 and the episode's AAF → XML row take a Pro Tools session file as well as an AAF, so the picture can be conformed when Pro Tools won't export one. Save in Pro Tools first: the session is read as last saved, and nothing is written to it.
+- **Pick the tracks.** A session holds every track, where an AAF held the ones selected at export, so opening one asks which tracks the picture follows. The mono tracks are ticked to start with. The choice is kept in the setup; a saved setup opens without asking.
+- **READ SESSION AGAIN…** (where REIMPORT AAF… was) reads the session after a re-cut and keeps the setup: videos, sync, offsets. It asks for the tracks again with the ones in use ticked, since tracks may have been added.
+- With an episode open and nothing linked yet, the file dialog opens on the episode's newest session.
+- A setup made from an AAF carries over: the sources go by the same names, so its videos and offsets land on the session. Checked on Backwoods University 40: all 688 clips of the session's VO, LAKE and GUEST tracks match Pro Tools' own AAF of them, source times identical.
+- **What differs from an AAF.** A clip is as long as it is on the track, fades inside it, so the picture cuts at the edit under a crossfade instead of at the fade's end. A muted clip is left out. Audio is looked for in the session's Audio Files folder, then anywhere under the session's folder.
+- **Not read:** the session's start timecode and drop-frame setting (the sequence starts at 00:00:00:00, non-drop; every session checked starts there), and a track's own mute button (untick the track).
+
 ## December 8, 2026
 
 ### Playback: no stutter while a transcription pass runs

@@ -33,7 +33,7 @@ from config import _SANS
 from utils import (basename, is_video, is_audio, is_media, is_dvd_menu_vob,
                    MEDIA_EXTS, VIDEO_EXTS, run_hidden,
                    offline_media, offline_media_message)
-from parsers import (get_clip_base_name, parse_aaf_session,
+from parsers import (get_clip_base_name, parse_aaf_session, is_pt_session,
                      match_source_to_video, detect_sync_offset,
                      verify_sync_at_offset)
 from gui_components import _FlatDropdown, _FlatProgressBar
@@ -284,13 +284,19 @@ _AAF_SEQ_PRESETS = [
 _AAF_PRESET_LOOKUP = {p[0]: p[1:] for p in _AAF_SEQ_PRESETS}
 
 
+# What AAF → XML opens: the session itself, or an AAF exported from it.
+PT_SOURCE_TYPES = [("Pro Tools session or AAF", "*.ptx *.aaf"),
+                   ("Pro Tools session", "*.ptx"), ("AAF", "*.aaf"),
+                   ("All", "*.*")]
+
+
 class AafWorkflowMixin:
     """All AAF → XML workflow methods, mixed into App."""
 
     def _aaf_step1(self):
         self._clear()
         self._aaf_step1_next_added  = False
-        self._section("STEP 1 — LOAD PRO TOOLS AAF EXPORT  (AAF → XML)")
+        self._section("STEP 1 — LOAD PRO TOOLS SESSION OR AAF  (AAF → XML)")
 
         # ── Nav pinned to bottom first so it's always visible ─────────────────
         nav = tk.Frame(self.body, bg=BG)
@@ -312,21 +318,25 @@ class AafWorkflowMixin:
         inner = tk.Frame(card, bg=SURF)
         inner.pack(padx=40, pady=30)
         self._aaf_s1 = tk.Label(inner,
-                             text="Drop .aaf file here  or  click below"
-                                  if HAS_DND else "Click below to open AAF file",
+                             text="Drop a Pro Tools session (.ptx) or an "
+                                  ".aaf here  or  click below"
+                                  if HAS_DND else
+                                  "Click below to open a session or an AAF",
                              font=FB, bg=SURF, fg=SUB,
                              wraplength=720, justify="center")
         self._aaf_s1.pack(pady=(0,14))
 
         tk.Label(inner,
-                 text="Export from Pro Tools: File \u2192 Export \u2192 As AAF/OMF\n"
-                      "Format: AAF  \u00b7  Audio: Link to Source Media  \u00b7  Include all (or selected) tracks",
+                 text="The session file is read as it was last saved: "
+                      "save in Pro Tools, open it here, pick the tracks.\n"
+                      "Or an AAF from File \u2192 Export \u2192 As AAF/OMF  "
+                      "\u00b7  Audio: Link to Source Media",
                  font=FB, bg=SURF, fg=SUB, justify="center").pack(pady=(0,14))
 
-        self._btn(inner, "OPEN AAF FILE (.aaf)",
+        self._btn(inner, "OPEN SESSION OR AAF",
                   lambda: self._aaf_load(
                       filedialog.askopenfilename(
-                          filetypes=[("AAF","*.aaf"),("All","*.*")]))).pack()
+                          filetypes=PT_SOURCE_TYPES))).pack()
 
         # If we already have parsed AAF data (e.g. user pressed Back from Step 2),
         # restore the status label and show the NEXT button immediately — no reload needed.
@@ -392,22 +402,47 @@ class AafWorkflowMixin:
         if not path or not os.path.isfile(path):
             _clear_pending_restore()
             return
-        self._aaf_repoint(path)
-        self._aaf_s1_status("Parsing AAF\u2026", SUB)
+        from_pt = is_pt_session(path)
+        if not from_pt:
+            self._aaf_repoint(path)
+        self._aaf_s1_status("Reading the session\u2026" if from_pt
+                            else "Parsing AAF\u2026", SUB)
         self.update_idletasks()
         try:
             parsed = parse_aaf_session(path)
         except Exception as e:
             _clear_pending_restore()
-            messagebox.showerror("AAF Error", str(e)); return
+            messagebox.showerror(
+                "Pro Tools session" if from_pt else "AAF Error",
+                "{}\n\n{}".format(os.path.basename(path), e) if from_pt
+                else str(e))
+            return
 
         if not parsed["tracks"]:
             _clear_pending_restore()
-            messagebox.showerror("No Tracks",
-                "No audio tracks found in this AAF.\n"
-                "Make sure the session has track EDL data and was exported\n"
-                "with 'Link to Source Media' (not embedded audio).")
+            if from_pt:
+                messagebox.showerror("No Tracks",
+                    "No audio track with clips on it was found in this "
+                    "session.")
+            else:
+                messagebox.showerror("No Tracks",
+                    "No audio tracks found in this AAF.\n"
+                    "Make sure the session has track EDL data and was exported\n"
+                    "with 'Link to Source Media' (not embedded audio).")
             return
+
+        # A session holds every track; an AAF held the ones chosen at
+        # export.  The choice is made here instead, and kept in the setup.
+        pt_tracks = None
+        if from_pt:
+            pt_tracks = self._aaf_pt_track_choice(path, parsed)
+            if not pt_tracks:
+                _clear_pending_restore()
+                self._aaf_s1_status("No tracks chosen.", SUB)
+                return
+            parsed["tracks"] = [t for t in parsed["tracks"]
+                                if t["name"] in pt_tracks]
+        self._aaf_pt_tracks = pt_tracks
 
         self._aaf_data = parsed
         self._aaf_path = os.path.abspath(path)
@@ -509,6 +544,114 @@ class AafWorkflowMixin:
         else:
             self._ui(self._aaf_step2)
 
+    def _aaf_pt_track_choice(self, path, parsed):
+        """The names of the session's tracks to bring in.  A setup being
+        opened knows them already; a session opened fresh, or read again
+        with REIMPORT, asks -- with the last choice ticked.  None when the
+        user backs out."""
+        names = [t["name"] for t in parsed["tracks"]]
+        pending = getattr(self, "_pending_aaf_setup", None) or {}
+        kept = [n for n in (pending.get("pt_tracks") or []) if n in names]
+        asking = getattr(self, "_aaf_pt_ask", False)
+        self._aaf_pt_ask = False
+        if kept and not asking:
+            return kept
+        if not kept:
+            same = (os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                getattr(self, "_aaf_path", None) or ""))
+            kept = [n for n in (getattr(self, "_aaf_pt_tracks", None) or [])
+                    if n in names] if same else []
+        return self._aaf_pick_pt_tracks(path, parsed, kept or None)
+
+    @staticmethod
+    def _aaf_pt_default_tracks(parsed):
+        """The tracks ticked the first time: the mono ones, which is where
+        the people talking are.  Music and effects sit on stereo tracks,
+        whose clips Pro Tools names ".L"."""
+        mono = [t["name"] for t in parsed["tracks"]
+                if not all(re.search(r"\.[LR]$", c["clip_name"])
+                           for c in t["clips"])]
+        return mono or [t["name"] for t in parsed["tracks"]]
+
+    def _aaf_pick_pt_tracks(self, path, parsed, ticked=None):
+        """Ask which of the session's tracks to bring in.  The names, in
+        session order, or None if cancelled."""
+        tracks = parsed["tracks"]
+        if ticked is None:
+            ticked = self._aaf_pt_default_tracks(parsed)
+        ticked = set(ticked)
+
+        win = tk.Toplevel(self)
+        win.title("Tracks")
+        win.configure(bg=BG)
+        win.transient(self); win.grab_set()
+
+        tk.Label(win, text="Which tracks?", font=FH,
+                 bg=BG, fg=TEXT, padx=20).pack(anchor="w", pady=(14, 2))
+        tk.Label(win,
+                 text=("{}\n\nTick the tracks the picture follows: the "
+                       "people talking.  Leave out music, effects and "
+                       "anything muted or unused.").format(
+                           os.path.basename(path)),
+                 font=FB, bg=BG, fg=SUB, padx=20, wraplength=520,
+                 justify="left").pack(anchor="w", pady=(0, 8))
+
+        nav = tk.Frame(win, bg=BG)
+        nav.pack(side="bottom", fill="x", padx=20, pady=(8, 14))
+        note = tk.Label(win, text="", font=FB, bg=BG, fg=WARN, padx=20,
+                        anchor="w")
+        note.pack(side="bottom", fill="x")
+
+        wrap = tk.Frame(win, bg=SURF2, padx=2, pady=2)
+        wrap.pack(fill="both", expand=True, padx=20, pady=(0, 8))
+        inner = self._scroll_frame(wrap) if len(tracks) > 16 else wrap
+        inner.configure(bg=SURF2)
+        check_vars = []
+        for t in tracks:
+            v = tk.BooleanVar(value=t["name"] in ticked)
+            check_vars.append((t["name"], v))
+            n = len(t["clips"])
+            tk.Checkbutton(
+                inner, text="  {}    ({} clip{})".format(
+                    t["name"], n, "" if n == 1 else "s"),
+                variable=v, font=FB, bg=SURF2, fg=TEXT, selectcolor=SURF3,
+                activebackground=SURF2, activeforeground=TEXT,
+                anchor="w", highlightthickness=0, bd=0).pack(
+                    fill="x", anchor="w")
+
+        chosen = {"names": None}
+
+        def _close(_e=None):
+            try: win.grab_release()
+            except tk.TclError: pass
+            win.destroy()
+
+        def _ok(_e=None):
+            names = [n for n, v in check_vars if v.get()]
+            if not names:
+                note.config(text="Tick at least one track.")
+                return
+            chosen["names"] = names
+            _close()
+
+        def _all(on):
+            for _n, v in check_vars:
+                v.set(on)
+
+        _W = 12
+        self._btn(nav, "OPEN", _ok, color=ACCENT, width=_W).pack(side="right")
+        self._btn(nav, "CANCEL", _close, width=_W).pack(
+            side="right", padx=(0, 8))
+        self._btn(nav, "ALL", lambda: _all(True), small=True).pack(side="left")
+        self._btn(nav, "NONE", lambda: _all(False), small=True).pack(
+            side="left", padx=(6, 0))
+        win.bind("<Escape>", _close)
+        win.bind("<Return>", _ok)
+        win.protocol("WM_DELETE_WINDOW", _close)
+        self._center_dialog(win, min_h=min(720, 260 + 26 * min(len(tracks), 16)))
+        self.wait_window(win)
+        return chosen["names"]
+
     def _aaf_reimport(self, new_path=None):
         """Swap in a re-exported AAF while preserving every non-AAF piece
         of the setup — pool files, assignments, per-slot sync/offsets,
@@ -522,11 +665,20 @@ class AafWorkflowMixin:
         removed bases silently drop out.
         """
         if not new_path:
+            # A session is read where it is: the file to read again is the
+            # one open, unless a later version has been saved beside it.
+            _cur = getattr(self, "_aaf_path", None) or ""
+            _here = {"initialdir": os.path.dirname(_cur),
+                     "initialfile": os.path.basename(_cur)} \
+                if is_pt_session(_cur) and os.path.isfile(_cur) else {}
             new_path = filedialog.askopenfilename(
-                title="Reimport AAF (preserve setup)",
-                filetypes=[("AAF", "*.aaf"), ("All", "*.*")])
+                title="Read again (the setup is kept)",
+                filetypes=PT_SOURCE_TYPES, **_here)
         if not new_path or not os.path.isfile(new_path):
             return
+        # Tracks may have been added or renamed since: ask again, with the
+        # ones in use ticked.
+        self._aaf_pt_ask = is_pt_session(new_path)
         if not getattr(self, "_aaf_data", None):
             # No current setup to preserve — behave like a normal load.
             self._aaf_load(new_path)
@@ -613,7 +765,9 @@ class AafWorkflowMixin:
         # of the setup \u2014 pool, assignments, per-slot sync/offsets, hide
         # selections, seq params.  For the Pro-Tools-recut case where
         # only clip timing changed.
-        self._btn(_hdr, "REIMPORT AAF\u2026",
+        self._btn(_hdr, "READ SESSION AGAIN\u2026"
+                  if is_pt_session(getattr(self, "_aaf_path", ""))
+                  else "REIMPORT AAF\u2026",
                   self._aaf_reimport, small=True).pack(side="right", padx=(0, 12))
         # Keyboard bindings (idempotent — safe to re-bind each visit)
         self.bind_all(keys.seq("<Control-z>"), lambda e: self._aaf_sync_undo())
@@ -5450,6 +5604,8 @@ class AafWorkflowMixin:
         return {
             "version":     2,
             "aaf":         getattr(self, "_aaf_path", ""),
+            # A Pro Tools session read in place of an AAF: its tracks in use.
+            "pt_tracks":   list(getattr(self, "_aaf_pt_tracks", None) or []),
             "video_paths": self._aaf_video_paths,
             "audio_paths": self._aaf_audio_paths,
             # Bound by the CURRENT source set — _aaf_source_file_vars is
