@@ -69,10 +69,16 @@ def test_a_session_parses_as_its_aaf_would(tmp_path):
     assert a["source_file"] == os.path.join(folder, "Audio Files", "host.wav")
 
 
-def test_muted_clips_and_fades_are_left_out(tmp_path):
+def test_muted_clips_come_in_and_fades_are_left_out(tmp_path):
     got = parsers.parse_aaf_session(_session(tmp_path))
     guest = got["tracks"][1]["clips"]
-    assert [c["clip_name"] for c in guest] == ["guest-01", "elsewhere-01"]
+    assert [(c["clip_name"], c["state"]) for c in guest] == [
+        ("guest-01", "Unmuted"), ("guest-02", "Muted"),
+        ("elsewhere-01", "Unmuted")]
+    muted = guest[1]
+    assert (muted["start_secs"], muted["end_secs"]) == pytest.approx(
+        (110.0, 113.0))
+    assert muted["src_in_secs"] == pytest.approx(50.0)
 
 
 def test_audio_outside_audio_files_is_found_in_the_session_folder(tmp_path):

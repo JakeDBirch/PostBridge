@@ -591,7 +591,7 @@ class AafWorkflowMixin:
         tk.Label(win,
                  text=("{}\n\nTick the tracks the picture follows: the "
                        "people talking.  Leave out music, effects and "
-                       "anything muted or unused.").format(
+                       "any track that is muted or unused.").format(
                            os.path.basename(path)),
                  font=FB, bg=BG, fg=SUB, padx=20, wraplength=520,
                  justify="left").pack(anchor="w", pady=(0, 8))

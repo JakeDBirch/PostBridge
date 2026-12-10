@@ -2503,7 +2503,8 @@ def _parse_pt_session(ptx_path):
         so it knows to ask);
       - a clip is as long as it is on the track, its fades inside it, cut
         where the edit is: no fade lengths to add;
-      - a muted clip is left out, as it isn't heard;
+      - a muted clip comes in like any other, as it does in an AAF, its
+        "state" saying "Muted";
       - the session's start timecode isn't read: the timeline starts at
         00:00:00:00.  Drop-frame or not is read.
     """
@@ -2527,7 +2528,7 @@ def _parse_pt_session(ptx_path):
         clips = []
         for placed in track.placements:
             clip = placed.clip
-            if placed.muted or clip.length <= 0:
+            if clip.length <= 0:
                 continue
             if get_clip_base_name(clip.name) is None:
                 continue
@@ -2540,7 +2541,7 @@ def _parse_pt_session(ptx_path):
                 "end_secs":      start + dur,
                 "src_in_secs":   src_in,
                 "src_out_secs":  src_in + dur,
-                "state":         "Unmuted",
+                "state":         "Muted" if placed.muted else "Unmuted",
                 "source_file":   find(clip.file_name),
                 "fade_in_secs":  0.0,
                 "fade_out_secs": 0.0,
