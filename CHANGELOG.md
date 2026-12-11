@@ -33,6 +33,14 @@
 - **Drop-frame is read from the session**, so the sequence and the missing-video report count timecode the way Pro Tools shows it. Checked against the Session Info text of Gunfighters 14 (29.97 Drop Frame) and MERL Spoof (30 Frame).
 - **Not read:** the session's start timecode (the sequence starts at 00:00:00:00; every session checked starts there), and a track's own mute button (untick the track).
 
+## December 11, 2026
+
+### AAF → XML: the picture plays through sound cut out of a take
+- Cut a breath out of a take without moving what follows and the sound has a hole, but the take never stopped. The picture used to go to black for those frames. Now the clip before the hole runs on to the end of the clip after it, as one video clip, however long the hole. The audio clips are left as they are.
+- It only happens where nothing moved: both sides of the hole are the same video, and the take is where it would be had it never been cut (within half a frame). Pull the later clip up or slip it and it stays a cut. A hole another video track covers is left alone.
+- **Step 2: "Play the picture through sound cut out of a take"**, on to start with, saved with the setup. The result screen and the log count the places. Gunfighters 16's VO has 3 (1.8 s of black gone).
+- "Close video gaps up to" is still there for holes where time did change.
+
 ## December 8, 2026
 
 ### Playback: no stutter while a transcription pass runs

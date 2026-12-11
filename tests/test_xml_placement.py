@@ -173,3 +173,57 @@ def test_detector_reports_drift_from_the_probes(monkeypatch):
     drift = {}
     parsers.detect_sync_offset("cam.mp4", "ref.wav", drift_out=drift)
     assert drift == {}
+
+
+# ── A take that runs on: sound cut out, nothing moved ──────────────────────
+def _join(clips, **kw):
+    stats = {}
+    xmeml = engines.build_xml_from_pt(
+        clips, ["A1"], "t", seq_fps=23.976, seq_sr=48000, stats_out=stats,
+        join_continuous=True, **kw)
+    seq = xmeml.find("sequence")
+    span = lambda ci: tuple(int(ci.find(k).text)
+                            for k in ("start", "end", "in", "out"))
+    return ([span(c) for c in seq.findall("media/video/track/clipitem")],
+            [span(c) for c in seq.findall("media/audio/track/clipitem")],
+            stats)
+
+
+def test_picture_plays_through_sound_cut_out_of_a_take(monkeypatch):
+    monkeypatch.setattr(engines, "_probe_duration", lambda p: 3600.0)
+    # 10 s of a take, 0.8 s cut out (a breath), the take carries on; then
+    # 4 s more cut out and it carries on again.
+    a = _clip(100.0, 10.0, 50.0, 2.5)
+    b = _clip(110.8, 5.0, 60.8, 2.5)
+    c = _clip(119.8, 3.0, 69.8, 2.5)
+    plain_v, _plain_a, _ = _build([a, b, c])
+    vids, auds, stats = _join([a, b, c])
+    assert stats["gaps_joined"] == 2
+    assert len(vids) == 1 and len(auds) == 3           # audio keeps its holes
+    start, end, v_in, v_out = vids[0]
+    first = plain_v[0]
+    assert start == int(first.find("start").text)
+    assert v_in == int(first.find("in").text)
+    assert end == int(plain_v[-1].find("end").text)
+    assert v_out - v_in == end - start                 # no speed change
+    # The picture under the last clip is the picture it had on its own.
+    last = plain_v[-1]
+    own_in = int(last.find("in").text)
+    joined_in = v_in + (int(last.find("start").text) - start)
+    assert abs(joined_in - own_in) <= 1
+
+
+def test_a_take_that_moved_is_not_joined(monkeypatch):
+    monkeypatch.setattr(engines, "_probe_duration", lambda p: 3600.0)
+    a = _clip(100.0, 10.0, 50.0, 2.5)
+    pulled_up = _clip(110.8, 5.0, 61.3, 2.5)           # half a second lost
+    other_cam = dict(_clip(117.0, 3.0, 67.0, 2.5), video_path="b.mp4")
+    vids, _auds, stats = _join([a, pulled_up, other_cam])
+    assert stats["gaps_joined"] == 0 and len(vids) == 3
+
+
+def test_joining_is_off_unless_asked(monkeypatch):
+    monkeypatch.setattr(engines, "_probe_duration", lambda p: 3600.0)
+    vids, _auds, stats = _build([_clip(100.0, 10.0, 50.0, 2.5),
+                                 _clip(110.8, 5.0, 60.8, 2.5)])
+    assert stats["gaps_joined"] == 0 and len(vids) == 2

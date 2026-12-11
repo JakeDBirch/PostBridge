@@ -5675,7 +5675,10 @@ def build_xml_from_pt(clips_with_media, track_names, seq_name,
                       warnings_out=None, close_gaps_max_secs=0.0,
                       close_gaps_across_sources=False, stats_out=None,
                       seq_start_secs=0.0, seq_drop_frame=False,
-                      mix_lag_secs=0.0, markers=None):
+                      mix_lag_secs=0.0, markers=None, join_continuous=False):
+    # join_continuous: a hole in the picture where the take simply runs on
+    # (sound cut out, nothing moved) is no hole: the picture plays through
+    # it as one clip.
     # markers: [{name, comment, start_secs, end_secs}] -- sequence markers,
     # in session seconds like the clips (end_secs None: a point marker).
     # Placed with the same rounding as the clips, so a marker spans
@@ -5903,7 +5906,57 @@ def build_xml_from_pt(clips_with_media, track_names, seq_name,
             "a_src_in":   a_src_in,
             "a_src_out":  a_src_out,
             "vfc":        _video_frame_count(vp) if vp else None,
+            # Where this clip's camera time sits against the timeline, in
+            # seconds: two clips of one take that agree here are one
+            # unbroken stretch of it, whatever was cut out between them.
+            "cam_shift":  src_in_s + eff_off - clip["start_secs"],
         })
+
+    # ── A take that runs on (picture only) ─────────────────────────────────
+    # Cut a breath out of a take without moving what follows and the sound
+    # has a hole, but nothing happened to the time: the clip after the hole
+    # is the same take, still where it was.  Picture has no reason to go to
+    # black there.  With join_continuous, a hole in the composite picture
+    # (nothing on any video track covers it) whose two sides are the same
+    # video at the same camera-against-timeline position is played through:
+    # the clip before it runs on to the end of the clip after it, as one
+    # clip, however long the hole.  Audio is not touched.
+    gaps_joined = 0
+    if join_continuous:
+        tol = 0.5 / fps if fps else 0.0
+        vid_places = [p for p in placements if p["vp"] and p["tn"] in v_tracks]
+        again = True
+        while again:
+            again = False
+            merged = []
+            for cs, ce in sorted((p["v_start_fr"], p["v_end_fr"])
+                                 for p in vid_places):
+                if merged and cs <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], ce)
+                else:
+                    merged.append([cs, ce])
+            for (_, lo), (hi, _) in zip(merged, merged[1:]):
+                out_clips = [p for p in vid_places if p["v_end_fr"] == lo]
+                in_clips  = [p for p in vid_places if p["v_start_fr"] == hi]
+                pairs = []
+                for o in out_clips:
+                    nxt = [i for i in in_clips if i["vp"] == o["vp"]
+                           and i["tn"] == o["tn"]
+                           and abs(i["cam_shift"] - o["cam_shift"]) <= tol]
+                    if len(nxt) == 1:
+                        pairs.append((o, nxt[0]))
+                # Stacked angles move together or not at all.
+                if not pairs or len(pairs) != len(out_clips) \
+                        or len(pairs) != len(in_clips):
+                    continue
+                for o, i in pairs:
+                    o["v_src_out"] += i["v_end_fr"] - o["v_end_fr"]
+                    o["v_end_fr"]   = i["v_end_fr"]
+                    i["v_joined"]   = True        # its picture is o's now
+                    vid_places.remove(i)
+                gaps_joined += 1
+                again = True                      # the holes have changed
+                break
 
     # ── Orphaned-gap closing (picture only) ────────────────────────────────
     # Cutting a breath or a stumble in the DAW leaves a hole a few frames
@@ -5922,7 +5975,8 @@ def build_xml_from_pt(clips_with_media, track_names, seq_name,
     gaps_closed = 0
     max_gap_fr  = f2fr(max(0.0, float(close_gaps_max_secs or 0.0)), fps)
     if max_gap_fr > 0:
-        vid_places = [p for p in placements if p["vp"] and p["tn"] in v_tracks]
+        vid_places = [p for p in placements if p["vp"] and p["tn"] in v_tracks
+                      and not p.get("v_joined")]
 
         # Holes are found in the COMPOSITE picture (every video track merged),
         # not per track.  That's what "orphaned" means: nothing anywhere is
@@ -5983,6 +6037,7 @@ def build_xml_from_pt(clips_with_media, track_names, seq_name,
 
     if stats_out is not None:
         stats_out["gaps_closed"] = gaps_closed
+        stats_out["gaps_joined"] = gaps_joined
         # Sorted worst-first so a marginal source is the first thing read.
         stats_out["sync_residuals"] = sorted(
             ({"source":      base,
@@ -6004,7 +6059,7 @@ def build_xml_from_pt(clips_with_media, track_names, seq_name,
     for p in placements:
         tn, vp, ap = p["tn"], p["vp"], p["ap"]
 
-        if vp and tn in v_tracks:
+        if vp and tn in v_tracks and not p.get("v_joined"):
             fid   = "file-v-{}".format(os.path.basename(vp).replace(" ", "_"))
             cid   = "clip-{}".format(ctr); ctr += 1
             first = fid not in defined

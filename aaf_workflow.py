@@ -1305,6 +1305,22 @@ class AafWorkflowMixin:
         if not hasattr(self, "_aaf_close_gaps_src_var"):
             self._aaf_close_gaps_src_var = tk.BooleanVar(value=False)
 
+        # ── A take that runs on ─────────────────────────────────────────
+        # Sound cut out of a take with nothing moved (a breath silenced)
+        # leaves a hole in the audio only: the picture plays through it as
+        # one clip, however long the hole.
+        if not hasattr(self, "_aaf_join_var"):
+            self._aaf_join_var = tk.BooleanVar(value=True)
+        join_row = tk.Frame(sf, bg=SURF)
+        join_row.pack(fill="x", padx=14, pady=(0, 2))
+        tk.Checkbutton(join_row,
+                       text="Play the picture through sound cut out of a "
+                            "take (nothing moved: one continuous clip)",
+                       variable=self._aaf_join_var,
+                       font=FB, bg=SURF, fg=TEXT, selectcolor=SURF2,
+                       activebackground=SURF, activeforeground=TEXT,
+                       relief="flat", bd=0).pack(side="left")
+
         gap_row = tk.Frame(sf, bg=SURF)
         gap_row.pack(fill="x", padx=14, pady=(0, 2))
         tk.Checkbutton(gap_row, text="Close video gaps up to:",
@@ -5703,6 +5719,8 @@ class AafWorkflowMixin:
             "seq_name":      self.seq_name.get(),
             "mix_path":      getattr(self, "_aaf_mix_var", tk.StringVar()).get(),
             "camera_audio":  getattr(self, "_aaf_cam_audio_var", tk.BooleanVar()).get(),
+            "join_continuous": getattr(self, "_aaf_join_var",
+                                       tk.BooleanVar(value=True)).get(),
             "close_gaps":    getattr(self, "_aaf_close_gaps_var",
                                      tk.BooleanVar()).get(),
             "close_gaps_secs": getattr(self, "_aaf_close_gaps_secs_var",
@@ -5938,6 +5956,10 @@ class AafWorkflowMixin:
             if not hasattr(self, "_aaf_cam_audio_var"):
                 self._aaf_cam_audio_var = tk.BooleanVar()
             self._aaf_cam_audio_var.set(bool(data["camera_audio"]))
+        if "join_continuous" in data:
+            if not hasattr(self, "_aaf_join_var"):
+                self._aaf_join_var = tk.BooleanVar()
+            self._aaf_join_var.set(bool(data["join_continuous"]))
         if "close_gaps" in data:
             if not hasattr(self, "_aaf_close_gaps_var"):
                 self._aaf_close_gaps_var = tk.BooleanVar()
@@ -6032,6 +6054,8 @@ class AafWorkflowMixin:
         close_gaps_src = bool(
             getattr(self, "_aaf_close_gaps_src_var", None)
             and self._aaf_close_gaps_src_var.get())
+        _jv = getattr(self, "_aaf_join_var", None)
+        join_continuous = bool(_jv.get()) if _jv is not None else True
 
         group_mode = self._aaf_group_var.get()   # "single" or "by_source"
 
@@ -6471,10 +6495,15 @@ class AafWorkflowMixin:
                     warnings_out=_oor_warnings,
                     close_gaps_max_secs=close_gaps_secs,
                     close_gaps_across_sources=close_gaps_src,
+                    join_continuous=join_continuous,
                     stats_out=_build_stats,
                     seq_start_secs=start_tc, seq_drop_frame=drop_fr,
                     markers=_markers)
                 _gaps_closed = _build_stats.get("gaps_closed", 0)
+                _gaps_joined = _build_stats.get("gaps_joined", 0)
+                if join_continuous:
+                    print("Picture played through sound cut out of a take: "
+                          "{} place(s)".format(_gaps_joined))
                 if close_gaps_secs:
                     print("Video gaps closed (\u2264{:.1f}s{}): {}".format(
                         close_gaps_secs,
@@ -6531,6 +6560,7 @@ class AafWorkflowMixin:
                     self._aaf_done(matched, unmatched,
                                    len(clips_with_media), clip_results,
                                    gaps_closed=_gaps_closed,
+                                   gaps_joined=_gaps_joined,
                                    report_path=_report)
                     if _no_channels:
                         messagebox.showwarning(
@@ -6571,7 +6601,7 @@ class AafWorkflowMixin:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _aaf_done(self, matched, unmatched, total, clip_results=None,
-                  gaps_closed=0, report_path=None):
+                  gaps_closed=0, report_path=None, gaps_joined=0):
         self._clear()
         tk.Frame(self.body, bg=BG, height=20).pack()
         tk.Label(self.body, text="\u2713",
@@ -6590,6 +6620,9 @@ class AafWorkflowMixin:
             ("Matched to video",  str(matched),   SUCCESS),
             ("Unmatched",         str(unmatched), WARN if unmatched else SUB),
         ]
+        if gaps_joined:
+            _rows.append(("Picture played through cut sound",
+                          str(gaps_joined), SUCCESS))
         if gaps_closed:
             _rows.append(("Video gaps closed", str(gaps_closed), SUCCESS))
         for lbl, val, col in _rows:
