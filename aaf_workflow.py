@@ -1314,8 +1314,8 @@ class AafWorkflowMixin:
         join_row = tk.Frame(sf, bg=SURF)
         join_row.pack(fill="x", padx=14, pady=(0, 2))
         tk.Checkbutton(join_row,
-                       text="Play the picture through sound cut out of a "
-                            "take (nothing moved: one continuous clip)",
+                       text="Continuous video where possible  (no black where "
+                            "sound was cut out of a take)",
                        variable=self._aaf_join_var,
                        font=FB, bg=SURF, fg=TEXT, selectcolor=SURF2,
                        activebackground=SURF, activeforeground=TEXT,
@@ -6502,8 +6502,8 @@ class AafWorkflowMixin:
                 _gaps_closed = _build_stats.get("gaps_closed", 0)
                 _gaps_joined = _build_stats.get("gaps_joined", 0)
                 if join_continuous:
-                    print("Picture played through sound cut out of a take: "
-                          "{} place(s)".format(_gaps_joined))
+                    print("Continuous video where possible: "
+                          "{} place(s) joined".format(_gaps_joined))
                 if close_gaps_secs:
                     print("Video gaps closed (\u2264{:.1f}s{}): {}".format(
                         close_gaps_secs,
@@ -6621,7 +6621,7 @@ class AafWorkflowMixin:
             ("Unmatched",         str(unmatched), WARN if unmatched else SUB),
         ]
         if gaps_joined:
-            _rows.append(("Picture played through cut sound",
+            _rows.append(("Video made continuous",
                           str(gaps_joined), SUCCESS))
         if gaps_closed:
             _rows.append(("Video gaps closed", str(gaps_closed), SUCCESS))
