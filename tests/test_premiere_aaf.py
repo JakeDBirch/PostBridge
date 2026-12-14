@@ -97,7 +97,7 @@ class _Project(object):
 
     def _clip(self, kind, start, end, src_in, path=None, channel=0,
               nested=None, src_len=None, level=None, gain=None,
-              keyframes=None, head=None, tail=None):
+              keyframes=None, head=None, tail=None, off=False):
         """head / tail: the (start, end) on the timeline, in seconds, of
         the fade or crossfade at that end of the clip."""
         if nested:
@@ -142,13 +142,36 @@ class _Project(object):
                      '</ComponentOwner>'.format(self._volume(level, keyframes)))
                 + "".join('<{}Transition ObjectRef="{}"/>'.format(
                     w, self._transition(span))
-                    for w, span in (("Head", head), ("Tail", tail)) if span),
+                    for w, span in (("Head", head), ("Tail", tail)) if span)
+                + ("<IsMuted>true</IsMuted>" if off else ""),
                 # Premiere leaves Start out of a clip at the very start.
                 st="<Start>{}</Start>".format(T(start)) if start else ""))
         return item
 
-    def sequence(self, name, audio=(), video=(), fades=0):
-        """audio / video: one list of clip dicts per track."""
+    def _fader(self, muted):
+        """A track's fader, as its component chain."""
+        vol, mute, fader, chain = (self._id() for _ in range(4))
+        self.objs.append('<AudioComponentParam ObjectID="{}"><Name>Volume</Name>'
+                         '</AudioComponentParam>'.format(vol))
+        self.objs.append(
+            '<AudioComponentParam ObjectID="{}">{}<Name>Mute</Name>'
+            '</AudioComponentParam>'.format(
+                mute, "<CurrentValue>true</CurrentValue>" if muted else ""))
+        self.objs.append(
+            '<AudioFader ObjectID="{}"><AudioComponent><Component><Params>'
+            '<Param Index="0" ObjectRef="{}"/><Param Index="1" ObjectRef="{}"/>'
+            '</Params></Component></AudioComponent></AudioFader>'.format(
+                fader, vol, mute))
+        self.objs.append(
+            '<AudioComponentChain ObjectID="{}"><ComponentChain><Components>'
+            '<Component Index="0" ObjectRef="{}"/></Components>'
+            '</ComponentChain></AudioComponentChain>'.format(chain, fader))
+        return ('<AudioTrack><ComponentOwner><Components ObjectRef="{}"/>'
+                '</ComponentOwner></AudioTrack>'.format(chain))
+
+    def sequence(self, name, audio=(), video=(), fades=0, muted=()):
+        """audio / video: one list of clip dicts per track.  muted: the
+        audio tracks (from 0) whose M button is down."""
         uid = "seq-{}".format(len(self.sequences))
         groups = []
         for kind, tracks in (("Video", video), ("Audio", audio)):
@@ -162,9 +185,11 @@ class _Project(object):
                 self.objs.append(
                     '<{k}ClipTrack ObjectUID="{u}"><ClipTrack><ClipItems>'
                     '<TrackItems>{items}</TrackItems></ClipItems>'
-                    '<TransitionItems>{t}</TransitionItems></ClipTrack>'
+                    '<TransitionItems>{t}</TransitionItems></ClipTrack>{f}'
                     '</{k}ClipTrack>'.format(
                         k=kind, u=tuid,
+                        f=self._fader(len(refs) in muted)
+                        if kind == "Audio" else "",
                         items="".join('<TrackItem Index="{}" ObjectRef="{}"/>'
                                       .format(i, r) for i, r in enumerate(items)),
                         t="<TrackItems>{}</TrackItems>".format("".join(trans))
@@ -674,6 +699,57 @@ def test_a_keyframed_clip_in_a_crossfade_keeps_its_points_on_the_clip(tmp_path):
                  round(20 * math.log10(float(k.value)), 2))
                 for k in param.pointlist] == [(0.0, 0.0), (0.5, 0.0),
                                               (1.5, -6.0), (2.5, -6.0)]
+
+
+def _muted(tmp_path, **kw):
+    """The episode's cut as it sits in Premiere: the recording and the
+    cameras muted under the mix, and the second pull's recording clip
+    switched off."""
+    ep, mic, mix, cam1, cam2 = _episode(tmp_path)
+    pulls = [(0.0, 4.0, 10.0), (5.0, 8.0, 14.0), (9.0, 12.0, 20.0)]
+    p = _Project()
+    p.sequence("EP 1", muted=(0, 1), audio=[
+        [dict(start=a, end=b, src_in=i + OFF, path=mic, off=(n == 1))
+         for n, (a, b, i) in enumerate(pulls)],
+        [dict(start=a, end=b, src_in=i, path=cam1, off=(n == 2))
+         for n, (a, b, i) in enumerate(pulls)],
+        [dict(start=0, end=12, src_in=0, path=mix, channel=[0, 1])]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "m.prproj")).main()
+    return ep, mic, seq
+
+
+def test_a_switched_off_clip_and_a_muted_track_are_read(tmp_path):
+    _ep, _mic, seq = _muted(tmp_path)
+    assert [t.muted for t in seq.audio_tracks] == [True, True, False]
+    assert [[c.muted for c in t.clips] for t in seq.audio_tracks] == [
+        [False, True, False], [False, False, True], [False]]
+    # A project with no faders written out has nothing muted.
+    os.makedirs(str(tmp_path / "plain"))
+    _e, _m, project = _cut(tmp_path / "plain")
+    assert not any(t.muted for t in project.main().audio_tracks)
+
+
+def test_a_switched_off_clip_is_left_out_and_covers_nothing(tmp_path):
+    ep, mic, seq = _muted(tmp_path)
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    # The second pull's recording is off, so its camera sound is not
+    # covered: the recording stands in for it, from the camera's track.
+    # The third pull's camera clip is off: nothing to say about it.
+    assert sorted((s[4], s[1] // S, s[3] / float(S)) for s in plan.slots) == [
+        ("ADAM", 0, 12.5), ("ADAM", 9, 22.5), ("ADAM (2)", 5, 16.5)]
+    assert plan.notes[:2] == [
+        "2 clips switched off in Premiere are left out.",
+        "Muted in Premiere, sent all the same: A1, A2."]
+
+
+def test_muted_tracks_can_be_left_out(tmp_path):
+    ep, _mic, seq = _muted(tmp_path)
+    ep["links"] = {}                 # the mix is just a file this time
+    plan = premiere_aaf.plan_sequence(seq, ep, skip_muted_tracks=True)
+    assert plan.track_order == ["A3"] and plan.clips == 1
+    assert plan.notes[:2] == [
+        "2 clips switched off in Premiere are left out.",
+        "Muted in Premiere and left out: A1, A2."]
 
 
 def test_an_empty_plan_is_not_written(tmp_path):

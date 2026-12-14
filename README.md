@@ -384,7 +384,7 @@ A project saved on another machine names its files as that machine saw them (`/V
 
 **Fades go across.** A fade in or out is a fade of the same length in the same place, and a crossfade is a crossfade over the same stretch either side of the cut. Their shapes are not carried — Constant Power, Exponential and a custom shape all arrive as Pro Tools' own. One kind cannot be written: a fade on a clip that butts its neighbour with a hard cut on the other side. The screen counts those.
 
-Not carried, and listed on the screen when the sequence has them: speed changes (the clip plays at normal speed from its in point) and nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
+Not carried, and listed on the screen when the sequence has them: speed changes (the clip plays at normal speed from its in point) and nested sequences. **Mute is read.** A clip switched off in Premiere is left out, and counts for nothing in the rules above: it covers no camera sound. A muted track goes across all the same, and the screen names the tracks that were muted — in these projects the recordings sit muted under the mix, which is the one thing Pro Tools does not want back. Tick **Leave out muted tracks** for a sequence where mute means *not this*. A track's solo is not read.
 
 `python premiere_reader.py project.prproj` prints what the reader sees: each sequence, its tracks, and the files on them.
 

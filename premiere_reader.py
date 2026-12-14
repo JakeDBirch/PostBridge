@@ -31,6 +31,14 @@ the clip it begins (HeadTransition): one clip for a fade, both for a
 crossfade, which straddles the cut.  Clip.head and Clip.tail say how far
 it reaches each side of the clip's edge.  Its shape is not read.
 
+Mute is in two places:
+  * a clip switched off (Enable unticked) has <IsMuted>true</IsMuted> on
+    its ClipTrackItem: Clip.muted;
+  * a track's M button is the Mute parameter of the track's fader --
+    AudioClipTrack > AudioTrack > ComponentOwner > AudioComponentChain >
+    AudioFader > the AudioComponentParam named Mute: Track.muted.
+A track's solo is not read.
+
     project = read_project(path)
     seq = project.main()                  # the sequence with the most audio
     for track in seq.audio_tracks:
@@ -38,7 +46,7 @@ it reaches each side of the clip's edge.  Its shape is not read.
 
 Worked out on Premiere 2026 projects (Project Version 45).  Not read:
 a fade's shape, a keyframe's curve (levels run straight between
-keyframes), a clip's or track's mute.
+keyframes), a track's solo.
 
 Read only: the project is never written.
 """
@@ -79,6 +87,7 @@ class Clip(object):
         # reaches both sides of the cut.
         self.head = None
         self.tail = None
+        self.muted = False          # switched off on the timeline
 
     @property
     def keyframed(self):
@@ -134,7 +143,8 @@ class Track(object):
         self.name = name            # "A1", "V2": as Premiere numbers them
         self.kind = kind            # "audio" | "video"
         self.clips = []             # in timeline order
-        self.transitions = 0        # fades and dissolves on it, not read
+        self.transitions = 0        # fades and dissolves on it
+        self.muted = False          # its M button is down
 
 
 class Sequence(object):
@@ -314,8 +324,24 @@ def read_project(path):
             return None
         return (max(0, edge - a), max(0, b - edge))
 
+    def track_muted(track_el):
+        chain = deref(track_el.find("AudioTrack/ComponentOwner/Components"))
+        comps = chain.findall("ComponentChain/Components/Component") \
+            if chain is not None else []
+        for ref in comps:
+            comp = deref(ref)
+            if comp is None or comp.tag != "AudioFader":
+                continue
+            for pref in comp.findall("AudioComponent/Component/Params/Param"):
+                param = deref(pref)
+                if param is not None and param.findtext("Name") == "Mute":
+                    return (param.findtext("CurrentValue") or "") == "true"
+        return False
+
     def read_track(track_el, kind, n):
         track = Track("{}{}".format("A" if kind == "audio" else "V", n), kind)
+        if kind == "audio":
+            track.muted = track_muted(track_el)
         items = track_el.find("ClipTrack/ClipItems/TrackItems")
         for ref in (items if items is not None else []):
             item = deref(ref)
@@ -340,6 +366,7 @@ def read_project(path):
             clip = Clip(
                 sub.findtext("Name") or os.path.basename(path or "") or "clip",
                 start, end, src_in, src_out, path, channel, nested)
+            clip.muted = item.findtext("ClipTrackItem/IsMuted") == "true"
             if kind == "audio":
                 clip.gain_db, clip.levels = level_of(item, clip_el)
                 if clip.levels:
@@ -432,8 +459,11 @@ def lines(project):
                     key += " ({} channels)".format(len(c.channels))
                 files[key] = files.get(key, 0) + 1
             gained = sum(1 for c in t.clips if abs(c.gain_db) >= 0.05)
-            out.append("    {:<4}{:>5} clips{}{}  {}".format(
+            off = sum(1 for c in t.clips if c.muted)
+            out.append("    {:<4}{:>5} clips{}{}{}{}  {}".format(
                 t.name, len(t.clips),
+                "  MUTED" if t.muted else "",
+                "  {} switched off".format(off) if off else "",
                 "  {} transitions".format(t.transitions) if t.transitions else "",
                 "  {} with gain".format(gained) if gained else "",
                 ", ".join("{} ({})".format(k, n) for k, n in files.items())))

@@ -33,6 +33,12 @@ is in Premiere and where it is; their shapes do not.  The one fade that
 cannot be written is a fade in or out on a clip that butts its neighbour
 with a hard cut on the other side -- an AAF join is a cut or a crossfade.
 
+A clip switched off in Premiere is left out, and is nothing to the rules
+above: it covers no camera sound and is replaced by nothing.  A muted
+track goes across all the same, and the plan says which were muted -- in
+these projects the recordings sit muted under the mix, which is the one
+thing not wanted -- unless skip_muted_tracks leaves them out.
+
 What is not carried: speed changes (the clip plays at normal speed from
 its in point) and nested sequences.  plan.notes says which of those the
 sequence had.
@@ -112,7 +118,7 @@ def _median(values):
 
 
 def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
-                  one_sided=None):
+                  one_sided=None, skip_muted_tracks=False):
     """What *seq* sends to Pro Tools: a Plan.
 
     channels : f(path) -> the file's channel count (engines.get_audio_channels
@@ -136,19 +142,27 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     def what(clip):
         return kinds.get(_key(clip.path), (None, None))
 
+    # What plays: not a clip switched off, nor (when asked) a muted track.
+    switched_off = sum(1 for t in seq.audio_tracks for c in t.clips
+                       if c.muted)
+    muted = [t.name for t in seq.audio_tracks if t.muted and t.clips]
+    playing = [(t, [c for c in t.clips if not c.muted])
+               for t in seq.audio_tracks
+               if not (skip_muted_tracks and t.muted)]
+
     # Where each source's recordings play, and the offset each camera keeps
     # from its recording: a recording clip and a camera clip of one source
     # that start together say how far apart the two files' clocks are.
     rec_spans, rec_at = {}, {}
-    for t in seq.audio_tracks:
-        for c in t.clips:
+    for t, clips in playing:
+        for c in clips:
             kind, src = what(c)
             if kind == "audio":
                 rec_spans.setdefault(src, []).append((c.start, c.end))
                 rec_at.setdefault((src, c.start), c)
     offsets = {}                    # camera file -> [recording path, ticks]
-    for t in seq.audio_tracks:
-        for c in t.clips:
+    for t, clips in playing:
+        for c in clips:
             kind, src = what(c)
             rec = rec_at.get((src, c.start)) if kind == "video" else None
             if rec is not None:
@@ -182,8 +196,8 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
             return path if lone[path] is None else (path, lone[path])
         return (path, used[0] if used else 0)
 
-    for t in seq.audio_tracks:
-        for c in t.clips:
+    for t, clips in playing:
+        for c in clips:
             if c.path is None:
                 n["nested"] += 1
                 continue
@@ -289,6 +303,12 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     def say(count, one, many):
         if count:
             plan.notes.append((one if count == 1 else many).format(count))
+    say(switched_off, "{} clip switched off in Premiere is left out.",
+        "{} clips switched off in Premiere are left out.")
+    if muted:
+        plan.notes.append("Muted in Premiere{}: {}.".format(
+            " and left out" if skip_muted_tracks else ", sent all the same",
+            ", ".join(muted)))
     for path in sorted(p for p in lone if lone[p] is not None):
         plan.notes.append("{} has all its sound on one channel: sent as "
                           "mono.".format(os.path.basename(path)))

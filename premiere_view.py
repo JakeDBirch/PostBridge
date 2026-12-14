@@ -57,6 +57,16 @@ class PremiereAafMixin:
                                  activebackground=SURF2, highlightthickness=0,
                                  activeforeground=TEXT)
         self._pa_seq_menu.pack(side="left")
+        # A muted track is usually a recording sitting under the mix, which
+        # is wanted in Pro Tools: it goes across unless this is ticked.
+        self._pa_skip_muted = tk.BooleanVar(value=False)
+        tk.Checkbutton(srow, text="Leave out muted tracks",
+                       variable=self._pa_skip_muted, font=FB, bg=BG, fg=TEXT,
+                       selectcolor=SURF2, activebackground=BG,
+                       activeforeground=TEXT,
+                       command=lambda: self._pa_seq.get() and
+                       self._pa_pick(self._pa_seq.get())).pack(
+                           side="left", padx=(18, 0))
 
         foot = tk.Frame(self.body, bg=BG)
         foot.pack(side="bottom", fill="x", pady=(10, 14))
@@ -183,13 +193,15 @@ class PremiereAafMixin:
         self._pa_seq.set(name)
         seq = self._pa_project.sequence(name)
         ep = getattr(self, "_ep", None)
+        skip = bool(self._pa_skip_muted.get())
         self._pa_plan = None
         self._pa_say("Reading the sequence's files…")
         ticket = self._pa_ticket = object()
 
         def _worker():
             try:
-                plan = premiere_aaf.plan_sequence(seq, ep)
+                plan = premiere_aaf.plan_sequence(seq, ep,
+                                                  skip_muted_tracks=skip)
             except Exception as exc:
                 msg = "That sequence couldn't be worked out: {}".format(exc)
                 self._ui(lambda: self._pa_ticket is ticket and
