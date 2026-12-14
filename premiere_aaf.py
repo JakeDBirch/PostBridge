@@ -3,7 +3,8 @@
     project = premiere_reader.read_project(path)
     plan = plan_sequence(project.main(), ep)       # ep: the episode, or None
     engines.build_aaf_from_clips(plan.slots, plan.track_order, name,
-                                 plan.sample_rate, out_path, gains=plan.gains)
+                                 plan.sample_rate, out_path, gains=plan.gains,
+                                 fades=plan.fades)
 
 Every audio clip of the sequence goes across where it sits, on its track.
 With an episode, its pool says what each file is, and three things change:
@@ -23,13 +24,18 @@ read with nothing on the right, or the same on both -- goes across as that
 channel, mono (engines.stereo_as_mono).
 
 A clip's level -- its volume effect and its Audio Gain -- goes across as
-clip gain.  A recording that stands in for camera sound plays at unity:
+clip gain, its keyframes with it, the level running straight from one to
+the next.  A recording that stands in for camera sound plays at unity:
 the camera clip's level was set for the camera.
 
-What is not carried: fades and dissolves, level keyframes (the clip takes
-the level it starts at), speed changes (the clip plays at normal speed
-from its in point), and nested sequences.  plan.notes says which of those
-the sequence had.
+Fades go across as fades and crossfades as crossfades, each as long as it
+is in Premiere and where it is; their shapes do not.  The one fade that
+cannot be written is a fade in or out on a clip that butts its neighbour
+with a hard cut on the other side -- an AAF join is a cut or a crossfade.
+
+What is not carried: speed changes (the clip plays at normal speed from
+its in point) and nested sequences.  plan.notes says which of those the
+sequence had.
 """
 
 import os
@@ -44,7 +50,10 @@ class Plan(object):
         # [(source, timeline start, length, source in, track)], samples; a
         # source is a path, or (path, channel) for one channel of a file.
         self.slots = []
-        self.gains = []             # each slot's clip gain, dB
+        # Each slot's clip gain: dB, or [(samples from its start, dB)]
+        # where the level moves.
+        self.gains = []
+        self.fades = []             # each slot's (fade in, fade out), samples
         self.track_order = []
         self.notes = []             # what was left out or changed, in words
         self.missing = []           # media files that are not on disk
@@ -152,7 +161,8 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     plan = Plan(seq.name, seq.sample_rate)
     sr = seq.sample_rate
     n = {"mix": 0, "covered": 0, "swapped": 0, "camera": 0, "nested": 0,
-         "retimed": 0, "fades": 0, "gain": 0, "keyframed": 0}
+         "retimed": 0, "fades": 0, "cutfades": 0, "gain": 0, "keyframed": 0}
+    kept = []                       # the clip behind each slot
     missing = {}
     names = {}                      # track -> the labels of what it plays
     wide = {}                       # path -> its channel count
@@ -173,7 +183,6 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
         return (path, used[0] if used else 0)
 
     for t in seq.audio_tracks:
-        n["fades"] += t.transitions
         for c in t.clips:
             if c.path is None:
                 n["nested"] += 1
@@ -184,6 +193,8 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
                 continue
             path, src_in, channel = c.path, c.src_in, c.channels
             gain = c.gain_db if abs(c.gain_db) >= 0.05 else 0.0
+            if c.keyframed:
+                gain = [(_samples(at, sr), db) for at, db in c.gain_points()]
             if kind == "video":
                 if _covered(c, rec_spans.get(src, ())):
                     n["covered"] += 1
@@ -211,11 +222,12 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
                     continue
             if c.retimed:
                 n["retimed"] += 1
-            if gain:
-                n["gain"] += 1
-            if c.keyframed and path == c.path:
+            if isinstance(gain, list):
                 n["keyframed"] += 1
+            elif gain:
+                n["gain"] += 1
             plan.gains.append(gain)
+            kept.append(c)
             plan.slots.append((source(path, channel),
                                _samples(c.start, sr), _samples(c.length, sr),
                                _samples(src_in, sr), t.name))
@@ -239,6 +251,41 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     plan.slots = [(s, a, d, i, renamed[tn]) for s, a, d, i, tn in plan.slots]
     plan.missing = sorted(missing)
 
+    # Fades.  A slot's (fade in, fade out) is what engines.join_fades reads:
+    # against silence, the fade's length; where two clips butt, a crossfade
+    # reaching half the incoming clip's fade in before the cut and half the
+    # outgoing clip's fade out after it.
+    plan.fades = [(0, 0)] * len(plan.slots)
+    by_track = {}
+    for i, sl in enumerate(plan.slots):
+        by_track.setdefault(sl[4], []).append(i)
+    for ids in by_track.values():
+        ids.sort(key=lambda i: plan.slots[i][1])
+        for k, i in enumerate(ids):
+            _s, start, length, _in, _tn = plan.slots[i]
+            butts_prev = k > 0 and sum(plan.slots[ids[k - 1]][1:3]) == start
+            butts_next = k + 1 < len(ids) and \
+                plan.slots[ids[k + 1]][1] == start + length
+            fade_in = fade_out = 0
+            before, after = (_samples(x, sr) for x in kept[i].head or (0, 0))
+            if after and before and butts_prev:
+                fade_in = 2 * before            # a crossfade over the cut
+            elif after and butts_prev:
+                n["cutfades"] += 1
+            else:
+                fade_in = after
+            before, after = (_samples(x, sr) for x in kept[i].tail or (0, 0))
+            if before and after and butts_next:
+                fade_out = 2 * after
+                n["fades"] -= 1                 # the next clip counts it too
+            elif before and butts_next:
+                n["cutfades"] += 1
+            else:
+                fade_out = before
+            fade_in, fade_out = min(fade_in, length), min(fade_out, length)
+            n["fades"] += bool(fade_in) + bool(fade_out)
+            plan.fades[i] = (fade_in, fade_out)
+
     def say(count, one, many):
         if count:
             plan.notes.append((one if count == 1 else many).format(count))
@@ -259,16 +306,18 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     say(n["mix"], "The episode's mix is left out ({} clip).",
         "The episode's mix is left out ({} clips).")
     say(n["gain"], "{} clip carries its gain.", "{} clips carry their gain.")
-    say(n["keyframed"],
-        "{} clip has level keyframes: it plays at the level it starts at.",
-        "{} clips have level keyframes: they play at the level they start at.")
+    say(n["keyframed"], "{} clip carries its level keyframes.",
+        "{} clips carry their level keyframes.")
+    say(n["fades"], "{} fade or crossfade carried.",
+        "{} fades and crossfades carried.")
+    say(n["cutfades"],
+        "{} fade sits against a hard cut and is not carried.",
+        "{} fades sit against a hard cut and are not carried.")
     say(n["retimed"],
         "{} clip has a speed change: it plays at normal speed here.",
         "{} clips have a speed change: they play at normal speed here.")
     say(n["nested"], "{} nested sequence left out.",
         "{} nested sequences left out.")
-    say(n["fades"], "{} fade or dissolve not carried.",
-        "{} fades and dissolves not carried.")
     for path in plan.missing:
         plan.notes.append("Not found, {} clip{} left out: {}".format(
             missing[path], "" if missing[path] == 1 else "s", path))

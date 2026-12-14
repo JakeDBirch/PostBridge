@@ -22,8 +22,14 @@ A clip's level is two things, added here as Clip.gain_db:
     runs 0..1 with 1 at +15 dB, so 0 dB is 10^(-15/20) = 0.1778;
   * its Audio Gain -- <Gain> on the AudioClip, a plain multiplier, left out
     at 1.
-Level keyframes are not followed: the clip takes the level it starts at
-(Clip.keyframed says it had them).
+Level keyframes are "ticks,value,..." in the source's own time, joined by
+";": Clip.levels, and Clip.gain_points() as the clip plays them.
+
+A fade or crossfade is an AudioTransitionTrackItem with its own Start and
+End on the timeline, pointed at by the clip it ends (TailTransition) and
+the clip it begins (HeadTransition): one clip for a fade, both for a
+crossfade, which straddles the cut.  Clip.head and Clip.tail say how far
+it reaches each side of the clip's edge.  Its shape is not read.
 
     project = read_project(path)
     seq = project.main()                  # the sequence with the most audio
@@ -31,8 +37,8 @@ Level keyframes are not followed: the clip takes the level it starts at
         for clip in track.clips: ...
 
 Worked out on Premiere 2026 projects (Project Version 45).  Not read:
-audio transitions (counted, as Track.transitions), level keyframes, a
-clip's or track's mute.
+a fade's shape, a keyframe's curve (levels run straight between
+keyframes), a clip's or track's mute.
 
 Read only: the project is never written.
 """
@@ -66,7 +72,42 @@ class Clip(object):
         self.channels = list(channel or [])
         self.nested = nested        # the nested sequence's name, or None
         self.gain_db = 0.0          # its volume effect and Audio Gain, in dB
-        self.keyframed = False      # its level moves: gain_db is its start
+        self.levels = []            # level keyframes: [(source ticks, dB)]
+        # A fade or crossfade at each end: (ticks before the edge, ticks
+        # after it) that the transition covers, or None.  A fade in is
+        # (0, n) at the head, a fade out (n, 0) at the tail; a crossfade
+        # reaches both sides of the cut.
+        self.head = None
+        self.tail = None
+
+    @property
+    def keyframed(self):
+        """Its level moves while it plays."""
+        pts = self.gain_points()
+        return bool(pts) and any(abs(db - pts[0][1]) >= 0.05 for _t, db in pts)
+
+    def level_at(self, src):
+        """Its gain in dB at *src* ticks of its source: the first keyframe's
+        level before it, the last one's after, a straight line between."""
+        keys = self.levels
+        if not keys:
+            return self.gain_db
+        if src <= keys[0][0]:
+            return keys[0][1]
+        for (t0, a), (t1, b) in zip(keys, keys[1:]):
+            if src <= t1:
+                return a + (b - a) * (src - t0) / float(t1 - t0 or 1)
+        return keys[-1][1]
+
+    def gain_points(self):
+        """Its level as it plays: [(ticks from the clip's start, dB)] from
+        its start to its end, or [] with no keyframes."""
+        if not self.levels:
+            return []
+        pts = [(0, self.level_at(self.src_in))]
+        pts += [(t - self.src_in, db) for t, db in self.levels
+                if 0 < t - self.src_in < self.length]
+        return pts + [(self.length, self.level_at(self.src_in + self.length))]
 
     @property
     def channel(self):
@@ -224,8 +265,14 @@ def read_project(path):
         return None, None
 
     def level_of(item, clip_el):
-        """(gain in dB, whether the level is keyframed) of an audio clip."""
-        db, moves = 0.0, False
+        """(gain in dB where the clip starts, its level keyframes as
+        [(source ticks, dB)]) of an audio clip."""
+        gain = 0.0
+        try:
+            gain = _db(float(clip_el.findtext("Gain") or 1.0))
+        except ValueError:
+            pass
+        flat, keys = 0.0, []
         chain = deref(item.find("ClipTrackItem/ComponentOwner/Components"))
         comps = chain.findall("ComponentChain/Components/Component") \
             if chain is not None else []
@@ -238,20 +285,34 @@ def read_project(path):
                 param = deref(pref)
                 if param is None or param.findtext("Name") != "Level":
                     continue
-                moves = bool((param.findtext("Keyframes") or "").strip())
-                # The level it starts at: "time,value,..." before any keyframe.
-                start = (param.findtext("StartKeyframe") or "").split(",")
-                said = start[1] if moves and len(start) > 1 \
-                    else param.findtext("CurrentValue")
-                try:
-                    db += max(SILENT_DB, _db(float(said)) + LEVEL_TOP_DB)
-                except (TypeError, ValueError):
-                    pass
-        try:
-            db += _db(float(clip_el.findtext("Gain") or 1.0))
-        except ValueError:
-            pass
-        return max(SILENT_DB, db), moves
+                # "ticks,value,..." per keyframe, in the source's time.
+                for k in (param.findtext("Keyframes") or "").split(";"):
+                    f = k.split(",")
+                    try:
+                        keys.append((int(f[0]), max(
+                            SILENT_DB, _db(float(f[1])) + LEVEL_TOP_DB + gain)))
+                    except (IndexError, ValueError):
+                        pass
+                if not keys:
+                    try:
+                        flat = _db(float(param.findtext("CurrentValue"))) \
+                            + LEVEL_TOP_DB
+                    except (TypeError, ValueError):
+                        pass
+        keys.sort()
+        return max(SILENT_DB, flat + gain), keys
+
+    def fade_of(item, which, edge):
+        """(ticks before, ticks after) *edge* that the clip's Head or Tail
+        transition covers, or None."""
+        tr = deref(item.find("ClipTrackItem/{}Transition".format(which)))
+        ti = tr.find("TransitionTrackItem/TrackItem") if tr is not None else None
+        if ti is None:
+            return None
+        a, b = _int(ti, "Start"), _int(ti, "End")
+        if b <= a:
+            return None
+        return (max(0, edge - a), max(0, b - edge))
 
     def read_track(track_el, kind, n):
         track = Track("{}{}".format("A" if kind == "audio" else "V", n), kind)
@@ -280,7 +341,11 @@ def read_project(path):
                 sub.findtext("Name") or os.path.basename(path or "") or "clip",
                 start, end, src_in, src_out, path, channel, nested)
             if kind == "audio":
-                clip.gain_db, clip.keyframed = level_of(item, clip_el)
+                clip.gain_db, clip.levels = level_of(item, clip_el)
+                if clip.levels:
+                    clip.gain_db = clip.level_at(src_in)
+                clip.head = fade_of(item, "Head", start)
+                clip.tail = fade_of(item, "Tail", end)
             track.clips.append(clip)
         track.clips.sort(key=lambda c: c.start)
         trans = track_el.find("ClipTrack/TransitionItems/TrackItems")

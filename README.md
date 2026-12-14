@@ -380,9 +380,11 @@ One channel of a stereo file on a track is sent as that channel alone. A stereo 
 
 A project saved on another machine names its files as that machine saw them (`/Volumes/...`). A file that travelled with the project is found by the project's own relative path or by name beside it; with an episode open, the pool finds it by name.
 
-**Clip gain goes across.** A clip's level — its volume effect and its Audio Gain together — is written the way Premiere's own AAF writes it, which Pro Tools imports as clip gain. A recording that stands in for camera sound plays at unity: the camera clip's level was set for the camera.
+**Clip gain goes across.** A clip's level — its volume effect and its Audio Gain together — is written the way Premiere's own AAF writes it, which Pro Tools imports as clip gain. Level keyframes go with it: the level runs straight from one keyframe to the next, so a curved ramp in Premiere arrives as a straight one. A recording that stands in for camera sound plays at unity: the camera clip's level was set for the camera.
 
-Not carried, and listed on the screen when the sequence has them: fades and dissolves, level keyframes (the clip takes the level it starts at), speed changes (the clip plays at normal speed from its in point), nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
+**Fades go across.** A fade in or out is a fade of the same length in the same place, and a crossfade is a crossfade over the same stretch either side of the cut. Their shapes are not carried — Constant Power, Exponential and a custom shape all arrive as Pro Tools' own. One kind cannot be written: a fade on a clip that butts its neighbour with a hard cut on the other side. The screen counts those.
+
+Not carried, and listed on the screen when the sequence has them: speed changes (the clip plays at normal speed from its in point) and nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
 
 `python premiere_reader.py project.prproj` prints what the reader sees: each sequence, its tracks, and the files on them.
 

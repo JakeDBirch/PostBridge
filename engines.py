@@ -7168,9 +7168,11 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
                   channel of a file, which is written as a mono file.
     slot_fades  : [(fade in, fade out)] per slot, samples.
     marker_tracks : [(track name, [(position, label)])].
-    slot_gains  : [dB] per slot, or None.  A clip with a gain is wrapped in
-                  the gain effect Premiere and Avid write, which Pro Tools
-                  imports as clip gain; one at unity is written bare.
+    slot_gains  : per slot, dB or [(samples from the clip's start, dB)],
+                  or None.  A clip with a gain is wrapped in the gain effect
+                  Premiere and Avid write, which Pro Tools imports as clip
+                  gain -- a constant, or a level running straight between
+                  the points given; one at unity is written bare.
     Each source is converted once into "<name> Audio Files" beside the AAF.
     """
     sample_rate   = aaf2.rational.AAFRational("{}/1".format(sr))
@@ -7360,8 +7362,10 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
             if any(a or b for a, b in slot_fades) else None
 
         slot_gains = list(slot_gains) if slot_gains else [0.0] * len(slots)
+        def _has_gain(g):
+            return bool(g) if isinstance(g, (list, tuple)) else abs(g) >= 0.05
         with_gain = _aaf_gain_maker(f) \
-            if any(abs(g) >= 0.05 for g in slot_gains) else None
+            if any(_has_gain(g) for g in slot_gains) else None
 
         by_track, fades_by_track, gains_by_track = {}, {}, {}
         for sl, fd, gn in zip(slots, slot_fades, slot_gains):
@@ -7395,8 +7399,10 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
                     slot_id=master_slot.slot_id,
                     length=dur_sa + lead + trail, start=src_in_sa - lead)
                 gain_db = gains_by_track[track_name][i]
-                if with_gain is not None and abs(gain_db) >= 0.05:
-                    clip = with_gain(clip, gain_db)
+                if with_gain is not None and _has_gain(gain_db):
+                    # A crossfade plays `lead` of tape before the clip's
+                    # own start: its level points sit that much later.
+                    clip = with_gain(clip, gain_db, lead)
                 seq.components.append(clip)
                 if tail[0] == "x":
                     # From `pre` before the cut to `post` after it: the
@@ -7465,11 +7471,15 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
 
 
 def build_aaf_from_clips(slots, track_order, seq_name, sr, out_path,
-                         progress_cb=None, cancel_event=None, gains=None):
+                         progress_cb=None, cancel_event=None, gains=None,
+                         fades=None):
     """An AAF of plain clips -- a sequence read from somewhere else (see
     premiere_aaf.plan_sequence), with no script behind it.  slots and
-    track_order as _write_aaf takes them; no fades, no marker tracks.
-    gains: each slot's clip gain in dB, when any has one."""
+    track_order as _write_aaf takes them; no marker tracks.
+    gains: each slot's clip gain, when any has one -- dB, or
+           [(samples from the clip's start, dB)] for a level that moves.
+    fades: each slot's (fade in, fade out) in samples, as join_fades reads
+           them, when any has one."""
     if not HAS_AAF:
         raise RuntimeError("pyaaf2 is not installed. Run: pip install pyaaf2")
     if not slots:
@@ -7489,8 +7499,9 @@ def build_aaf_from_clips(slots, track_order, seq_name, sr, out_path,
     order = sorted(range(len(slots)), key=lambda i: (
         track_order.index(slots[i][4]), slots[i][1]))
     slots = [slots[i] for i in order]
-    _write_aaf(slots, [(0, 0)] * len(slots), list(track_order), [], seq_name,
-               sr, out_path, _prog, _check_cancel,
+    fades = list(fades) if fades else [(0, 0)] * len(slots)
+    _write_aaf(slots, [tuple(fades[i]) for i in order], list(track_order), [],
+               seq_name, sr, out_path, _prog, _check_cancel,
                slot_gains=[gains[i] for i in order])
     return out_path
 
@@ -7730,10 +7741,14 @@ _AAF_PARAM_AMPLITUDE = "e4962321-2267-11d3-8a4c-0050040ef7d2"
 
 
 def _aaf_gain_maker(f):
-    """with_gain(source clip, dB) -> the clip inside a Mono Audio Gain
-    effect, for the open AAF file *f*: what Premiere's own AAF export wraps
-    every clip in, its "Amplitude multiplier" a constant.  Pro Tools reads
-    it as the clip's gain."""
+    """with_gain(source clip, gain, lead) -> the clip inside a Mono Audio
+    Gain effect, for the open AAF file *f*: what Premiere's own AAF export
+    wraps every clip in.  Pro Tools reads it as the clip's gain.
+
+    gain is dB -- a constant "Amplitude multiplier" -- or [(samples, dB)]
+    from `lead` samples into the source clip, written as a multiplier that
+    varies in straight lines between those points, held before the first
+    and after the last."""
     op_def = f.create.OperationDef(_AAF_MONO_GAIN, "Mono Audio Gain",
                                    "Mono Audio Gain")
     f.dictionary.register_def(op_def)
@@ -7748,14 +7763,47 @@ def _aaf_gain_maker(f):
     f.dictionary.register_def(param_def)
     op_def.parameters.append(param_def)
 
-    def with_gain(clip, db):
+    def _mult(db):
+        return "{}/100000000".format(int(round(10.0 ** (db / 20.0) * 100000000)))
+
+    def with_gain(clip, gain, lead=0):
         og = f.create.OperationGroup("Mono Audio Gain", clip.length, "sound")
-        og.parameters.append(f.create.ConstantValue(
-            "Amplitude multiplier", "{}/100000000".format(
-                int(round(10.0 ** (db / 20.0) * 100000000)))))
+        if isinstance(gain, (list, tuple)):
+            _aaf_linear_interp(f)
+            level = f.create.VaryingValue("Amplitude multiplier",
+                                          "LinearInterp")
+            total = max(1, clip.length)
+            pts = sorted((min(total, max(0, lead + int(at))), db)
+                         for at, db in gain)
+            if pts[0][0] > 0:
+                pts.insert(0, (0, pts[0][1]))
+            if pts[-1][0] < total:
+                pts.append((total, pts[-1][1]))
+            last = None
+            for at, db in pts:
+                if at == last:
+                    continue                  # two points on one sample
+                last = at
+                level.add_keyframe(aaf2.rational.AAFRational(
+                    "{}/{}".format(at, total)), _mult(db))
+            og.parameters.append(level)
+        else:
+            og.parameters.append(f.create.ConstantValue(
+                "Amplitude multiplier", _mult(gain)))
         og.segments.append(clip)
         return og
     return with_gain
+
+
+def _aaf_linear_interp(f):
+    """The straight-line interpolation definition, in *f*'s dictionary once
+    whoever asks for it first."""
+    from aaf2 import misc as _aaf_misc
+    try:
+        f.dictionary.lookup_interperlationdef("LinearInterp")
+    except Exception:
+        f.dictionary.register_def(f.create.InterpolationDef(
+            _aaf_misc.LinearInterp, "LinearInterp", "LinearInterp"))
 
 
 def _aaf_dissolve_maker(f):
@@ -7776,9 +7824,7 @@ def _aaf_dissolve_maker(f):
                                       "Rational")
     f.dictionary.register_def(param_def)
     op_def.parameters.append(param_def)
-    interp_def = f.create.InterpolationDef(_aaf_misc.LinearInterp,
-                                           "LinearInterp", "LinearInterp")
-    f.dictionary.register_def(interp_def)
+    _aaf_linear_interp(f)
 
     def dissolve(length, cutpoint):
         tr = f.create.Transition("sound", length)

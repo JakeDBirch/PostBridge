@@ -35,6 +35,7 @@ class _Project(object):
         self.n = 100
         self.objs = []
         self.media = {}
+        self.transitions = {}
         self.sequences = []
 
     def _id(self):
@@ -57,6 +58,18 @@ class _Project(object):
             self.media[(path, kind)] = sid
         return self.media[(path, kind)]
 
+    def _transition(self, span):
+        """One transition object per (start, end): a crossfade's two clips
+        point at the same one."""
+        if span not in self.transitions:
+            tid = self.transitions[span] = self._id()
+            self.objs.append(
+                '<AudioTransitionTrackItem ObjectID="{}"><TransitionTrackItem>'
+                '<TrackItem><Start>{}</Start><End>{}</End></TrackItem>'
+                '<MatchName>Constant Power</MatchName></TransitionTrackItem>'
+                '</AudioTransitionTrackItem>'.format(tid, T(span[0]), T(span[1])))
+        return self.transitions[span]
+
     def _volume(self, level, keyframes=None):
         """A clip's volume effect, as its component chain."""
         mute, lev, comp, chain = (self._id() for _ in range(4))
@@ -66,10 +79,10 @@ class _Project(object):
             '<AudioComponentParam ObjectID="{}"><StartKeyframe>-9144576,{},0,0'
             '</StartKeyframe><CurrentValue>{}</CurrentValue>{}<Name>Level</Name>'
             '</AudioComponentParam>'.format(
-                lev, level, level if keyframes is None else keyframes[-1],
+                lev, level, level if keyframes is None else keyframes[-1][1],
                 "" if keyframes is None else "<Keyframes>{}</Keyframes>".format(
-                    "".join("{},{},0,0;".format(1000 * (i + 1), v)
-                            for i, v in enumerate(keyframes)))))
+                    "".join("{},{},0,0;".format(T(at), v)
+                            for at, v in keyframes))))
         self.objs.append(
             '<AudioFilterComponent ObjectID="{}"><AudioComponent><Component>'
             '<Params><Param Index="0" ObjectRef="{}"/><Param Index="1" '
@@ -84,7 +97,9 @@ class _Project(object):
 
     def _clip(self, kind, start, end, src_in, path=None, channel=0,
               nested=None, src_len=None, level=None, gain=None,
-              keyframes=None):
+              keyframes=None, head=None, tail=None):
+        """head / tail: the (start, end) on the timeline, in seconds, of
+        the fade or crossfade at that end of the clip."""
         if nested:
             src = self._id()
             self.objs.append(
@@ -122,9 +137,12 @@ class _Project(object):
             '<End>{e}</End></TrackItem><SubClip ObjectRef="{s}"/>'
             '</ClipTrackItem></{k}ClipTrackItem>'.format(
                 k=kind, i=item, s=sub, e=T(end),
-                vol="" if level is None else
-                '<ComponentOwner><Components ObjectRef="{}"/></ComponentOwner>'
-                .format(self._volume(level, keyframes)),
+                vol=("" if level is None else
+                     '<ComponentOwner><Components ObjectRef="{}"/>'
+                     '</ComponentOwner>'.format(self._volume(level, keyframes)))
+                + "".join('<{}Transition ObjectRef="{}"/>'.format(
+                    w, self._transition(span))
+                    for w, span in (("Head", head), ("Tail", tail)) if span),
                 # Premiere leaves Start out of a clip at the very start.
                 st="<Start>{}</Start>".format(T(start)) if start else ""))
         return item
@@ -365,7 +383,7 @@ def test_what_cannot_be_carried_is_said(tmp_path):
     ep, mic, _mix, _c1, _c2 = _episode(tmp_path)
     p = _Project()
     nest = p.sequence("NEST")
-    p.sequence("EP", fades=2, audio=[[
+    p.sequence("EP", audio=[[
         dict(start=0, end=4, src_in=1, path=mic, src_len=8),   # at 200%
         dict(start=5, end=6, src_in=0, nested=nest),
         dict(start=7, end=8, src_in=0, path=str(tmp_path / "gone.wav"))]])
@@ -373,11 +391,10 @@ def test_what_cannot_be_carried_is_said(tmp_path):
     assert seq.audio_tracks[0].clips[0].retimed
     plan = premiere_aaf.plan_sequence(seq, ep)
     assert plan.slots == [(mic, 0, 4 * S, 1 * S, "ADAM")]
-    assert plan.notes[:3] == [
+    assert plan.notes[:2] == [
         "1 clip has a speed change: it plays at normal speed here.",
-        "1 nested sequence left out.",
-        "2 fades and dissolves not carried."]
-    assert plan.notes[3].startswith("Not found, 1 clip left out: ")
+        "1 nested sequence left out."]
+    assert plan.notes[2].startswith("Not found, 1 clip left out: ")
     assert plan.missing == [str(tmp_path / "gone.wav")]
 
 
@@ -446,7 +463,8 @@ UNITY = 10 ** (-15 / 20.0)        # a volume effect's Level at 0 dB
 
 def _gained(tmp_path):
     """Four clips of one recording: at unity, turned down 6 dB on its volume
-    effect, given 3 dB of Audio Gain on top of that, and keyframed."""
+    effect, given 3 dB of Audio Gain on top of that, and keyframed -- down
+    12 dB until half a second in, up to unity by a second and a half."""
     mic = _wav(tmp_path / "audio" / "01MIC1.WAV")
     p = _Project()
     p.sequence("EP", audio=[[
@@ -454,8 +472,9 @@ def _gained(tmp_path):
         dict(start=3, end=5, src_in=4, path=mic, level=UNITY * 10 ** (-6 / 20.0)),
         dict(start=6, end=8, src_in=7, path=mic, level=UNITY * 10 ** (-6 / 20.0),
              gain=10 ** (3 / 20.0)),
-        dict(start=9, end=11, src_in=10, path=mic,
-             level=UNITY * 10 ** (-12 / 20.0), keyframes=[UNITY, 0.05])]])
+        dict(start=9, end=11, src_in=10, path=mic, level=UNITY,
+             keyframes=[(10.5, UNITY * 10 ** (-12 / 20.0)), (11.5, UNITY),
+                        (30.0, UNITY)])]])
     return mic, premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
 
 
@@ -464,6 +483,13 @@ def test_a_clips_level_and_audio_gain_are_read_in_db(tmp_path):
     clips = seq.audio_tracks[0].clips
     assert [round(c.gain_db, 2) for c in clips] == [0.0, -6.0, -3.0, -12.0]
     assert [c.keyframed for c in clips] == [False, False, False, True]
+    # Keyframes are in the source's time: held before the first, a straight
+    # line to the next, and only those the clip plays through.
+    assert [(at / float(TICKS), round(db, 2)) for at, db in
+            clips[3].gain_points()] == [(0.0, -12.0), (0.5, -12.0), (1.5, 0.0),
+                                        (2.0, 0.0)]
+    assert round(clips[3].level_at(T(11.0)), 2) == -6.0
+    assert clips[0].gain_points() == []
     # A clip Premiere never gave a volume effect is at unity.
     os.makedirs(str(tmp_path / "plain"))
     _ep, _m, project = _cut(tmp_path / "plain")
@@ -473,10 +499,11 @@ def test_a_clips_level_and_audio_gain_are_read_in_db(tmp_path):
 def test_a_clips_gain_goes_across_and_a_swapped_in_recording_plays_at_unity(tmp_path):
     _mic, seq = _gained(tmp_path)
     plan = premiere_aaf.plan_sequence(seq, None)
-    assert [round(g, 2) for g in plan.gains] == [0.0, -6.0, -3.0, -12.0]
-    assert plan.notes == [
-        "3 clips carry their gain.",
-        "1 clip has level keyframes: it plays at the level it starts at."]
+    assert [round(g, 2) for g in plan.gains[:3]] == [0.0, -6.0, -3.0]
+    assert [(at, round(db, 2)) for at, db in plan.gains[3]] == [
+        (0, -12.0), (S // 2, -12.0), (S + S // 2, 0.0), (2 * S, 0.0)]
+    assert plan.notes == ["2 clips carry their gain.",
+                          "1 clip carries its level keyframes."]
     # The camera's level was set for the camera, not for the recording.
     ep, mic, _mix, cam1, _c2 = _episode(tmp_path / "swap")
     p = _Project()
@@ -520,17 +547,133 @@ def test_the_aaf_carries_clip_gain_the_way_premieres_own_does(tmp_path):
                 assert param.name == "Amplitude multiplier"
                 (inner,) = list(c.segments)
                 assert inner.length == c.length
+                if type(param).__name__ == "VaryingValue":
+                    assert param.interpolation.name == "LinearInterp"
+                    got.append((pos // S, inner.start // S, [
+                        (float(k.time), round(20 * math.log10(float(k.value)), 2))
+                        for k in param.pointlist]))
+                    continue
                 got.append((pos // S, inner.start // S,
                             round(20 * math.log10(float(param.value)), 2)))
             elif kind == "SourceClip":
                 got.append((pos // S, c.start // S, 0.0))
             pos += c.length
     # Unity is a bare clip; the rest sit in the gain effect at their level.
-    assert got == [(0, 1, 0.0), (3, 4, -6.0), (6, 7, -3.0), (9, 10, -12.0)]
+    # A level that moves is the same effect with its points along the clip.
+    assert got == [(0, 1, 0.0), (3, 4, -6.0), (6, 7, -3.0),
+                   (9, 10, [(0.0, -12.0), (0.25, -12.0), (0.75, 0.0), (1.0, 0.0)])]
     # ...and the check that reads an AAF back sees all four where they are.
     assert sorted((round(c.pos, 3), round(c.length, 3), round(c.src_start, 3))
                   for c in pt_check.read_aaf_clips(out)) == [
         (0.0, 2.0, 1.0), (3.0, 2.0, 4.0), (6.0, 2.0, 7.0), (9.0, 2.0, 10.0)]
+
+
+def _faded(tmp_path):
+    """One recording, cut five ways on a track:
+      0-2    fades in over 0.5 s, and crossfades into the next: the
+             crossfade runs from 0.3 s before the cut to 0.2 s after it;
+      2-4    fades out over 1 s into silence;
+      6-8    fades out over 0.5 s -- against a hard cut to
+      8-10   which fades out over 0.25 s at the end of the track."""
+    mic = _wav(tmp_path / "audio" / "01MIC1.WAV")
+    p = _Project()
+    p.sequence("EP", audio=[[
+        dict(start=0, end=2, src_in=1, path=mic, head=(0, 0.5), tail=(1.7, 2.2)),
+        dict(start=2, end=4, src_in=10, path=mic, head=(1.7, 2.2), tail=(3, 4)),
+        dict(start=6, end=8, src_in=15, path=mic, tail=(7.5, 8)),
+        dict(start=8, end=10, src_in=20, path=mic, tail=(9.75, 10))]])
+    return mic, premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+
+
+def test_a_clips_fades_are_read_as_how_far_they_reach_past_its_edges(tmp_path):
+    _mic, seq = _faded(tmp_path)
+    a, b, c, d = seq.audio_tracks[0].clips
+    secs = lambda pair: pair and tuple(round(x / float(TICKS), 3) for x in pair)
+    assert (secs(a.head), secs(a.tail)) == ((0.0, 0.5), (0.3, 0.2))
+    assert (secs(b.head), secs(b.tail)) == ((0.3, 0.2), (1.0, 0.0))
+    assert (secs(c.head), secs(c.tail)) == (None, (0.5, 0.0))
+    assert (secs(d.head), secs(d.tail)) == (None, (0.25, 0.0))
+
+
+def test_fades_go_across_as_fades_and_crossfades(tmp_path):
+    _mic, seq = _faded(tmp_path)
+    plan = premiere_aaf.plan_sequence(seq, None)
+    k = S // 1000
+    # As engines.join_fades reads them: a crossfade is half the incoming
+    # fade in before the cut and half the outgoing fade out after it.
+    assert [(a // k, b // k) for a, b in plan.fades] == [
+        (500, 400), (600, 1000), (0, 0), (0, 250)]
+    assert plan.notes == ["4 fades and crossfades carried.",
+                          "1 fade sits against a hard cut and is not carried."]
+
+
+def test_the_aaf_has_each_fade_where_premiere_has_it(tmp_path):
+    aaf2 = pytest.importorskip("aaf2")
+    import engines
+    import pt_check
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    _mic, seq = _faded(tmp_path)
+    plan = premiere_aaf.plan_sequence(seq, None)
+    out = str(tmp_path / "fades.aaf")
+    engines.build_aaf_from_clips(plan.slots, plan.track_order, plan.name, S,
+                                 out, gains=plan.gains, fades=plan.fades)
+    trans, pos = [], 0
+    with aaf2.open(out, "r") as f:
+        slot = next(sl for sl in next(f.content.toplevel()).slots
+                    if sl.name == "A1")
+        for c in slot.segment.components:
+            if type(c).__name__ == "Transition":
+                # It lies over the end of what came before it, and what
+                # follows starts where it starts.
+                trans.append((round((pos - c.length) / float(S), 3),
+                              round(pos / float(S), 3),
+                              round(c.cutpoint / float(S), 3)))
+                pos -= c.length
+                continue
+            pos += c.length
+    # (from, to, the cut inside it) on the timeline: the fade in, the
+    # crossfade over the cut at 2, the fade out to 4, and the last one.
+    assert trans == [(0.0, 0.5, 0.0), (1.7, 2.2, 0.3), (3.0, 4.0, 1.0),
+                     (9.75, 10.0, 0.25)]
+    # No clip has moved: each sits and plays what it did without fades.
+    assert sorted((round(c.pos, 3), round(c.length, 3), round(c.src_start, 3))
+                  for c in pt_check.read_aaf_clips(out)) == [
+        (0.0, 2.0, 1.0), (2.0, 2.0, 10.0), (6.0, 2.0, 15.0), (8.0, 2.0, 20.0)]
+
+
+def test_a_keyframed_clip_in_a_crossfade_keeps_its_points_on_the_clip(tmp_path):
+    """A crossfade plays tape from before the clip's own start, so the gain
+    effect is longer than the clip: its points must not slide with it."""
+    aaf2 = pytest.importorskip("aaf2")
+    import math
+    import engines
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    mic = _wav(tmp_path / "audio" / "01MIC1.WAV")
+    p = _Project()
+    p.sequence("EP", audio=[[
+        dict(start=0, end=2, src_in=1, path=mic, tail=(1.5, 2.5)),
+        dict(start=2, end=4, src_in=10, path=mic, head=(1.5, 2.5), level=UNITY,
+             keyframes=[(10.0, UNITY), (11.0, UNITY * 10 ** (-6 / 20.0))])]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    plan = premiere_aaf.plan_sequence(seq, None)
+    out = str(tmp_path / "x.aaf")
+    engines.build_aaf_from_clips(plan.slots, plan.track_order, plan.name, S,
+                                 out, gains=plan.gains, fades=plan.fades)
+    with aaf2.open(out, "r") as f:
+        slot = next(sl for sl in next(f.content.toplevel()).slots
+                    if sl.name == "A1")
+        og = next(c for c in slot.segment.components
+                  if type(c).__name__ == "OperationGroup")
+        (inner,) = list(og.segments)
+        (param,) = list(og.parameters)
+        # Half a second of tape before the clip's in, for the crossfade.
+        assert (inner.start, og.length) == (int(9.5 * S), int(2.5 * S))
+        assert [(round(float(k.time) * og.length / S, 3),
+                 round(20 * math.log10(float(k.value)), 2))
+                for k in param.pointlist] == [(0.0, 0.0), (0.5, 0.0),
+                                              (1.5, -6.0), (2.5, -6.0)]
 
 
 def test_an_empty_plan_is_not_written(tmp_path):
