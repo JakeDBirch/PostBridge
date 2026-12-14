@@ -10,7 +10,8 @@ the others point at it with ObjectRef / ObjectURef.  A clip on a track is
       > AudioClip            InPoint, OutPoint in its source
       > AudioMediaSource > Media   the file (FilePath)
 
-with the channel of the file it plays in the AudioClip's SecondaryContent.
+with the channels of the file it plays in the AudioClip's SecondaryContents:
+one for a clip on a mono track, two for a stereo clip.
 Times are ticks, 254016000000 to the second, which every audio and video
 rate divides exactly.
 
@@ -47,8 +48,15 @@ class Clip(object):
         self.start, self.end = start, end            # on the timeline
         self.src_in, self.src_out = src_in, src_out  # in its source
         self.path = path            # the media file; None for a nested sequence
-        self.channel = channel      # which channel of the file; None: video
+        # The channels of the file it plays, in order: [0] one channel on a
+        # mono track, [0, 1] a stereo clip.  Empty for video.
+        self.channels = list(channel or [])
         self.nested = nested        # the nested sequence's name, or None
+
+    @property
+    def channel(self):
+        """The first channel it plays, or None for video."""
+        return self.channels[0] if self.channels else None
 
     @property
     def length(self):
@@ -159,6 +167,30 @@ def read_project(path):
             return uids.get(el.get("ObjectURef"))
         return el
 
+    here = os.path.dirname(os.path.abspath(path))
+    found = {}
+
+    def located(media):
+        """The media file on this machine.  A project names its files as
+        the machine it was saved on saw them ("/Volumes/..." from a Mac),
+        and also relative to itself: a file that has travelled with the
+        project is found that way, or by name beside it.  The path as
+        recorded when it is nowhere."""
+        said = (media.findtext("ActualMediaFilePath")
+                or media.findtext("FilePath") or None)
+        key = (said, media.findtext("RelativePath"))
+        if key not in found:
+            tries = [said]
+            if key[1]:
+                tries.append(os.path.normpath(os.path.join(
+                    here, key[1].replace("\\", os.sep).replace("/", os.sep))))
+            if said:
+                tries.append(os.path.join(
+                    here, said.replace("\\", "/").rsplit("/", 1)[-1]))
+            found[key] = next((t for t in tries if t and os.path.isfile(t)),
+                              said)
+        return found[key]
+
     def source_of(clip_el):
         """(path, nested sequence name) of a clip's source."""
         src = deref(clip_el.find("Clip/Source"))
@@ -166,8 +198,7 @@ def read_project(path):
             return None, None
         media = deref(src.find(".//Media"))
         if media is not None:
-            return (media.findtext("ActualMediaFilePath")
-                    or media.findtext("FilePath") or None), None
+            return located(media), None
         seq = deref(src.find(".//Sequence"))
         if seq is not None:
             return None, seq.findtext("Name") or "sequence"
@@ -193,9 +224,9 @@ def read_project(path):
             path, nested = source_of(clip_el)
             channel = None
             if kind == "audio":
-                sec = deref(clip_el.find(
-                    "SecondaryContents/SecondaryContentItem"))
-                channel = _int(sec, "ChannelIndex")
+                channel = [_int(deref(sec), "ChannelIndex") for sec in
+                           clip_el.findall(
+                               "SecondaryContents/SecondaryContentItem")] or [0]
             track.clips.append(Clip(
                 sub.findtext("Name") or os.path.basename(path or "") or "clip",
                 start, end, src_in, src_out, path, channel, nested))
@@ -233,8 +264,9 @@ def read_project(path):
 
 
 def find_project(folder, depth=3):
-    """The Premiere project saved last under *folder* (auto-saves and macOS
-    "._" shadows aside), or None."""
+    """The Premiere project saved last under *folder* (auto-saves, macOS
+    "._" shadows and the template a folder is started from aside), or
+    None."""
     best, best_t = None, -1.0
     folder = os.path.abspath(folder)
     base = folder.rstrip(os.sep).count(os.sep)
@@ -242,10 +274,10 @@ def find_project(folder, depth=3):
         if here.count(os.sep) - base >= depth:
             dirs[:] = []
         dirs[:] = [d for d in dirs if not d.startswith(".")
-                   and "auto-save" not in d.lower()
-                   and not d.upper().startswith("OLD")]
+                   and "auto-save" not in d.lower()]
         for name in files:
-            if name.lower().endswith(".prproj") and not name.startswith("._"):
+            if name.lower().endswith(".prproj") and not name.startswith("._") \
+                    and "template" not in name.lower():
                 p = os.path.join(here, name)
                 try:
                     t = os.path.getmtime(p)
@@ -277,8 +309,10 @@ def lines(project):
             for c in t.clips:
                 key = os.path.basename(c.path) if c.path else "[{}]".format(
                     c.nested or "no media")
-                if c.channel:
+                if len(c.channels) == 1 and c.channel:
                     key += " ch{}".format(c.channel + 1)
+                elif len(c.channels) > 1:
+                    key += " ({} channels)".format(len(c.channels))
                 files[key] = files.get(key, 0) + 1
             out.append("    {:<4}{:>5} clips{}  {}".format(
                 t.name, len(t.clips),

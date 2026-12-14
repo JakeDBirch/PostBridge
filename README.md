@@ -376,7 +376,9 @@ Every audio clip goes across where it sits, on its own track. With an episode op
 - **Camera sound with no recording under it becomes the recording**, at the offset the camera and the recording keep everywhere else in the sequence — once, however many cameras play there. A camera that nothing in the sequence lines up with stays camera sound, and the screen says so.
 - **A track that plays one token's recordings is named for the token** (`VO` for narration).
 
-One channel of a stereo file on a track is sent as that channel alone. A project that names another machine's drive finds its files through the pool, by name.
+One channel of a stereo file on a track is sent as that channel alone. A stereo clip is sent as stereo, unless all the file's sound is on one channel — a narrator's read with nothing on the right, or the same on both — when that channel goes across as mono, which is what Premiere's own AAF gives once its empty `_R` clips are deleted.
+
+A project saved on another machine names its files as that machine saw them (`/Volumes/...`). A file that travelled with the project is found by the project's own relative path or by name beside it; with an episode open, the pool finds it by name.
 
 Not carried, and listed on the screen when the sequence has them: fades and dissolves, clip gain and keyframes, speed changes (the clip plays at normal speed from its in point), nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
 

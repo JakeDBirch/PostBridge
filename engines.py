@@ -480,6 +480,53 @@ def channels_unknown_warning(names):
               "again.")
 
 
+_one_sided = {}
+
+
+def stereo_as_mono(path):
+    """The channel (0 or 1) that is all of a stereo file's sound, or None
+    when it is truly stereo (or cannot be measured).
+
+    A narrator's read often arrives as a stereo file with the voice on the
+    left and nothing on the right, or the same voice on both.  Sent whole,
+    Pro Tools makes a stereo track of it with the voice off to one side;
+    Premiere's own AAF splits it into _L and _R clips and the empty one is
+    deleted by hand.  One channel carries it: a channel that never rises
+    above -50 dB beside one that does, or two that cancel to below -60 dB.
+    Measured over the whole file, memoised per path."""
+    key = os.path.normcase(os.path.abspath(path))
+    if key in _one_sided:
+        return _one_sided[key]
+
+    def peak(pan):
+        try:
+            r = _run(_ffmpeg_cmd() + [
+                "-hide_banner", "-nostats", "-i", path, "-vn", "-af",
+                "pan=mono|c0={},volumedetect".format(pan), "-f", "null", "-"],
+                capture_output=True, timeout=600)
+        except Exception:
+            return None
+        m = re.search(r"max_volume:\s*(-?inf|-?[\d.]+) dB",
+                      (r.stderr or b"").decode(errors="replace"))
+        if not m:
+            return None
+        return -200.0 if "inf" in m.group(1) else float(m.group(1))
+
+    out = None
+    left, right = peak("c0"), peak("c1")
+    if left is not None and right is not None:
+        if right <= -50.0 < left - 20.0:
+            out = 0
+        elif left <= -50.0 < right - 20.0:
+            out = 1
+        elif max(left, right) > -50.0:
+            both = peak("c0-c1")
+            if both is not None and both <= -60.0:
+                out = 0
+        _one_sided[key] = out
+    return out
+
+
 def has_audio_track(path):
     """True when *path* carries at least one audio stream, False when it
     definitely carries none, and None when ffprobe could not answer.

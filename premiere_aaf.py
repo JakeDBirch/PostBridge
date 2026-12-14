@@ -18,6 +18,10 @@ With an episode, its pool says what each file is, and three things change:
 
 and a track that plays one token's recordings is named for the token.
 
+A stereo clip of a file whose sound is all on one channel -- a narrator's
+read with nothing on the right, or the same on both -- goes across as that
+channel, mono (engines.stereo_as_mono).
+
 What is not carried: fades and dissolves, clip gain and keyframes, speed
 changes (the clip plays at normal speed from its in point), and nested
 sequences.  plan.notes says which of those the sequence had.
@@ -92,16 +96,20 @@ def _median(values):
     return values[len(values) // 2]
 
 
-def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
+def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
+                  one_sided=None):
     """What *seq* sends to Pro Tools: a Plan.
 
     channels : f(path) -> the file's channel count (engines.get_audio_channels
                when left out).  A clip playing one channel of a file with
                several is written as that channel alone.
+    one_sided : f(path) -> the channel that is all of a stereo file's
+               sound, or None (engines.stereo_as_mono when left out).
     """
-    if channels is None:
+    if channels is None or one_sided is None:
         import engines
-        channels = engines.get_audio_channels
+        channels = channels or engines.get_audio_channels
+        one_sided = one_sided or engines.stereo_as_mono
     kinds, pool_paths = _pool(ep)
     labels = {}
     if ep:
@@ -142,12 +150,21 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
     missing = {}
     names = {}                      # track -> the labels of what it plays
     wide = {}                       # path -> its channel count
+    lone = {}                       # stereo path -> its one live channel
     swapped = set()                 # (recording, start, end) already sent
 
-    def source(path, channel):
+    def source(path, used):
+        """The whole file when the clip plays it whole (mono, or a stereo
+        clip of a stereo file); else the one channel it plays."""
         if path not in wide:
             wide[path] = channels(path) or 1
-        return (path, channel) if wide[path] > 1 else path
+        if wide[path] == 1:
+            return path
+        if len(used) > 1:
+            if path not in lone:
+                lone[path] = one_sided(path) if wide[path] == 2 else None
+            return path if lone[path] is None else (path, lone[path])
+        return (path, used[0] if used else 0)
 
     for t in seq.audio_tracks:
         n["fades"] += t.transitions
@@ -159,7 +176,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
             if kind == "mix":
                 n["mix"] += 1
                 continue
-            path, src_in, channel = c.path, c.src_in, c.channel
+            path, src_in, channel = c.path, c.src_in, c.channels
             if kind == "video":
                 if _covered(c, rec_spans.get(src, ())):
                     n["covered"] += 1
@@ -170,7 +187,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
                         n["covered"] += 1     # another camera's clip did it
                         continue
                     swapped.add((path, c.start, c.end))
-                    src_in, channel = max(0, c.src_in + off), 0
+                    src_in, channel = max(0, c.src_in + off), [0]
                     kind = "audio"
                     n["swapped"] += 1
                 else:
@@ -186,7 +203,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
                     continue
             if c.retimed:
                 n["retimed"] += 1
-            plan.slots.append((source(path, channel or 0),
+            plan.slots.append((source(path, channel),
                                _samples(c.start, sr), _samples(c.length, sr),
                                _samples(src_in, sr), t.name))
             names.setdefault(t.name, set()).add(
@@ -212,6 +229,9 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
     def say(count, one, many):
         if count:
             plan.notes.append((one if count == 1 else many).format(count))
+    for path in sorted(p for p in lone if lone[p] is not None):
+        plan.notes.append("{} has all its sound on one channel: sent as "
+                          "mono.".format(os.path.basename(path)))
     say(n["covered"],
         "{} camera clip left out: its recording plays there.",
         "{} camera clips left out: their recordings play there.")

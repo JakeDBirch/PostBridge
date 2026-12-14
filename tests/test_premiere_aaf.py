@@ -46,8 +46,10 @@ class _Project(object):
             uid, sid = "media-{}".format(len(self.media)), self._id()
             self.objs.append(
                 '<Media ObjectUID="{}"><FilePath>{}</FilePath>'
+                '<RelativePath>./{}</RelativePath>'
                 '<ActualMediaFilePath>{}</ActualMediaFilePath></Media>'.format(
-                    uid, path, path))
+                    uid, path, path.replace("\\", "/").rsplit("/", 1)[-1],
+                    path))
             self.objs.append(
                 '<{k}MediaSource ObjectID="{i}"><MediaSource>'
                 '<Media ObjectURef="{u}"/></MediaSource></{k}MediaSource>'.format(
@@ -67,18 +69,23 @@ class _Project(object):
             src = self._media(path, kind)
         sec, clip, sub, item = (self._id() for _ in range(4))
         length = (end - start) if src_len is None else src_len
+        chans = channel if isinstance(channel, (list, tuple)) else [channel]
+        secs = []
         if kind == "Audio":
-            self.objs.append(
-                '<SecondaryContent ObjectID="{}"><Content ObjectRef="{}"/>'
-                '<ChannelIndex>{}</ChannelIndex></SecondaryContent>'.format(
-                    sec, src, channel))
+            for ch in chans:
+                secs.append(sec if not secs else self._id())
+                self.objs.append(
+                    '<SecondaryContent ObjectID="{}"><Content ObjectRef="{}"/>'
+                    '<ChannelIndex>{}</ChannelIndex></SecondaryContent>'.format(
+                        secs[-1], src, ch))
         self.objs.append(
             '<{k}Clip ObjectID="{i}"><Clip><Source ObjectRef="{s}"/>'
             '<InPoint>{a}</InPoint><OutPoint>{b}</OutPoint></Clip>{sec}'
             '</{k}Clip>'.format(
                 k=kind, i=clip, s=src, a=T(src_in), b=T(src_in + length),
-                sec='<SecondaryContents><SecondaryContentItem Index="0" '
-                    'ObjectRef="{}"/></SecondaryContents>'.format(sec)
+                sec="<SecondaryContents>{}</SecondaryContents>".format("".join(
+                    '<SecondaryContentItem Index="{}" ObjectRef="{}"/>'.format(
+                        i, s) for i, s in enumerate(secs)))
                 if kind == "Audio" else ""))
         self.objs.append(
             '<SubClip ObjectID="{}"><Clip ObjectRef="{}"/><Name>{}</Name>'
@@ -218,7 +225,10 @@ def test_the_newest_project_is_found_and_auto_saves_are_not(tmp_path):
     os.makedirs(str(tmp_path / "01_PROJECT FILES" / "Adobe Premiere Pro Auto-Save"))
     auto = p.save(tmp_path / "01_PROJECT FILES" / "Adobe Premiere Pro Auto-Save"
                   / "b-1.prproj")
+    blank = p.save(tmp_path / "01_PROJECT FILES"
+                   / "YYMMDD_PROJECT_TEMPLATE_2026.prproj")
     now = time.time()
+    os.utime(blank, (now, now))
     os.utime(old, (now - 100, now - 100))
     os.utime(new, (now - 50, now - 50))
     os.utime(auto, (now, now))
@@ -273,6 +283,54 @@ def test_a_camera_nothing_lines_up_stays_camera_sound(tmp_path):
     assert plan.notes[0].startswith("1 camera clip kept as camera sound")
 
 
+def test_a_stereo_clip_of_a_stereo_file_goes_across_whole(tmp_path):
+    """A narrator's stereo WAV on a stereo track is one clip playing both
+    channels: it must not come out as its left channel alone."""
+    p = _Project()
+    vo = str(tmp_path / "Master VO .wav")
+    p.sequence("VO", audio=[[dict(start=0, end=4, src_in=2, path=vo,
+                                  channel=[0, 1])]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    assert seq.audio_tracks[0].clips[0].channels == [0, 1]
+    plan = premiere_aaf.plan_sequence(seq, None, channels=lambda p: 2,
+                                      exists=lambda p: True,
+                                      one_sided=lambda p: None)
+    assert plan.slots == [(vo, 0, 4 * S, 2 * S, "A1")]
+    # ...unless one channel is all of it: a voice on the left alone.
+    plan = premiere_aaf.plan_sequence(seq, None, channels=lambda p: 2,
+                                      exists=lambda p: True,
+                                      one_sided=lambda p: 0)
+    assert plan.slots == [((vo, 0), 0, 4 * S, 2 * S, "A1")]
+    assert plan.notes == ["Master VO .wav has all its sound on one channel: "
+                          "sent as mono."]
+
+
+def _tone(path, left, right, seconds=1):
+    import math
+    import struct
+    with wave.open(str(path), "w") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(S)
+        w.writeframes(b"".join(
+            struct.pack("<hh", int(left(i)), int(right(i)))
+            for i in range(S * seconds)))
+    return str(path)
+
+
+def test_a_file_with_its_sound_on_one_channel_is_known(tmp_path):
+    import math
+    import engines
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    a = lambda i: 12000 * math.sin(i * 0.05)
+    b = lambda i: 9000 * math.sin(i * 0.013)
+    none = lambda i: 0
+    assert engines.stereo_as_mono(_tone(tmp_path / "l.wav", a, none)) == 0
+    assert engines.stereo_as_mono(_tone(tmp_path / "r.wav", none, a)) == 1
+    assert engines.stereo_as_mono(_tone(tmp_path / "same.wav", a, a)) == 0
+    assert engines.stereo_as_mono(_tone(tmp_path / "wide.wav", a, b)) is None
+    assert engines.stereo_as_mono(_tone(tmp_path / "quiet.wav", none, none)) is None
+
+
 def test_what_cannot_be_carried_is_said(tmp_path):
     ep, mic, _mix, _c1, _c2 = _episode(tmp_path)
     p = _Project()
@@ -303,6 +361,21 @@ def test_a_project_from_another_machine_uses_the_episodes_files(tmp_path):
     assert plan.slots == [(os.path.normpath(mic), 0, 4 * S, 1 * S, "ADAM")] \
         or plan.slots == [(mic, 0, 4 * S, 1 * S, "ADAM")]
     assert not plan.missing
+
+
+def test_media_that_travelled_with_the_project_is_found_beside_it(tmp_path):
+    """A project saved on a Mac names "/Volumes/..."; the WAV sits in the
+    project's folder, as the project's own relative path says."""
+    vo = _wav(tmp_path / "proj" / "Master VO .wav", channels=2)
+    p = _Project()
+    p.sequence("VO", audio=[[dict(
+        start=0, end=4, src_in=2, channel=[0, 1],
+        path="/Volumes/BG Shared/Inuit 4/Master VO .wav")]])
+    seq = premiere_reader.read_project(
+        p.save(tmp_path / "proj" / "x.prproj")).main()
+    assert os.path.samefile(seq.audio_tracks[0].clips[0].path, vo)
+    plan = premiere_aaf.plan_sequence(seq, None)
+    assert plan.clips == 1 and not plan.missing
 
 
 def test_the_aaf_holds_the_clips_where_the_sequence_has_them(tmp_path):
