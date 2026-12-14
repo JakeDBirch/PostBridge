@@ -49,7 +49,7 @@ PostBridge handles four workflows:
 | **Pull Quotes** | You have raw interview audio and want to read the transcript, highlight quotes, and copy them straight into your script with precise timecodes baked in. |
 | **Format Script** | You have a draft script written in any format and want help converting it to PostBridge markup — block builders, token lists, an AI prompt for ChatGPT/Claude. |
 | **Script → Session** | You have a formatted script with marked interview pulls and want PostBridge to find each quote on tape and assemble an editor-ready timeline — or a plain narration script and the narrator's raw read, to be cut down to the script. |
-| **AAF → XML** | Pro Tools audio is locked. You need to hand it off to Premiere/FCP with the correct video synced underneath. |
+| **Session Converter** | A cut needs to move between Pro Tools and Premiere. Pro Tools audio is locked and goes to Premiere/FCP as an XML with the correct video synced underneath; or a Premiere sequence's audio goes to Pro Tools as an AAF. |
 
 The four workflows share transcript caches — a session transcribed in Pull Quotes is instantly available to Script → Session reconcile, and vice versa.
 
@@ -299,7 +299,11 @@ Choose **AAF** or **XML** and where to save it, then export. The sequence takes 
 
 ---
 
-## Workflow 4: AAF → XML
+## Workflow 4: Session Converter
+
+One tile on the home page for both directions between Pro Tools and Premiere. It asks which way — **Pro Tools → Premiere** (AAF → XML, below) or **Premiere → Pro Tools** (Premiere → AAF, the section after) — or takes a dropped `.ptx`, `.aaf` or `.prproj` and goes by what the file is. In an episode, each direction keeps its own row under Stages.
+
+### Pro Tools → Premiere (AAF → XML)
 
 For when audio is locked in Pro Tools and needs Premiere-compatible video sync.
 
@@ -363,7 +367,7 @@ Each source is declared with its own audio channel count, probed from the file. 
 
 ---
 
-## Workflow 5: Premiere → AAF
+## Session Converter, the other way: Premiere → Pro Tools (Premiere → AAF)
 
 The way back: a sequence cut in Premiere, as an AAF Pro Tools opens. PostBridge reads the `.prproj` itself — nothing is exported from Premiere first, and the project is never written.
 

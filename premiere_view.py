@@ -18,11 +18,13 @@ import premiere_reader
 
 class PremiereAafMixin:
 
-    def _premiere_aaf(self, prproj=None, from_episode=False):
+    def _premiere_aaf(self, prproj=None, from_episode=False,
+                      from_converter=False):
         """The screen.  With no project given, the open episode's newest one
         is read; with no episode either, the user chooses."""
         self._clear()
         self._pa_from_ep = from_episode
+        self._pa_from_converter = from_converter
         self._pa_project = None
         self._pa_plan = None
         self._pa_path = prproj or ""
@@ -106,6 +108,8 @@ class PremiereAafMixin:
     def _pa_back(self):
         if self._pa_from_ep and getattr(self, "_ep", None):
             self._ep_view()
+        elif self._pa_from_converter:
+            self._session_converter()
         else:
             self._home()
 

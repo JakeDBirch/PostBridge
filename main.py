@@ -70,6 +70,7 @@ from episode import read_pq_session
 from episode_workflow import EpisodeWorkflowMixin
 from music_report_view import MusicReportMixin
 from premiere_view import PremiereAafMixin
+from session_converter_view import SessionConverterMixin
 from refine import RefineMixin, DraftLine, lines_past, pulls_past
 
 
@@ -109,7 +110,7 @@ def _tx_count_displaylines(tx, a, b):
 
 
 class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
-          MusicReportMixin, PremiereAafMixin,
+          MusicReportMixin, PremiereAafMixin, SessionConverterMixin,
           TkinterDnD.Tk if HAS_DND else tk.Tk):
 
     # ── Status display maps (single source of truth) ────────────────
@@ -898,16 +899,12 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
              "Whisper-reconcile a script and export as AAF or XML \u2014 "
              "format is chosen at the export step.",
              HAS_WHISPER),
-            ("Convert AAF \u2192 XML",
-             "pt_xml",
-             "Read a Pro Tools session (or an AAF from it), match clips "
-             "to video files by source name, and generate XML.",
-             HAS_AAF),
-            ("Premiere \u2192 AAF",
-             "premiere_aaf",
-             "Read a Premiere project and send a sequence's audio to Pro "
-             "Tools as an AAF. With an episode open, camera sound is "
-             "replaced by its recording.",
+            ("Session Converter",
+             "session_converter",
+             "Between Pro Tools and Premiere, either way: a Pro Tools "
+             "session (or an AAF from it) becomes an XML with its video "
+             "matched underneath, and a Premiere project becomes an AAF "
+             "of a sequence's audio.",
              HAS_AAF),
             ("Music Report",
              "music_report",
@@ -1085,8 +1082,8 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             self._ep_enter()
         elif key == "music_report":
             self._music_report()
-        elif key == "premiere_aaf":
-            self._premiere_aaf()
+        elif key == "session_converter":
+            self._session_converter()
 
     def _tooltip(self, widget, text):
         """Attach a hover tooltip showing full text to any widget."""

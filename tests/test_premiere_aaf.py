@@ -760,6 +760,48 @@ def test_muted_tracks_are_left_out_unless_asked_for(tmp_path):
     assert not plan.muted_only
 
 
+def test_the_session_converter_goes_by_what_the_file_is(tmp_path):
+    import session_converter_view as scv
+    assert [scv.direction_of(p) for p in
+            ("a.PTX", "b.aaf", "c.prproj", "d.wav", "")] == [
+        "xml", "xml", "aaf", None, None]
+    tk = pytest.importorskip("tkinter")
+    import main
+    try:
+        app = main.App()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        app.withdraw()
+
+        def _until(cond, secs=30):
+            import time
+            end = time.time() + secs
+            while time.time() < end and not cond():
+                app._pump_ui()
+                app.update()
+                time.sleep(0.02)
+            assert cond()
+        _ep, _mic, project = _cut(tmp_path)
+        loaded = []
+        app._aaf_load = loaded.append
+        # One tile on the home page, where there were two.
+        app._select_workflow("session_converter")
+        app._sc_take(str(tmp_path / "x.wav"))
+        assert "not a Pro Tools session" in app._sc_status.cget("text")
+        app._sc_take(str(tmp_path / "s.ptx"))
+        assert loaded == [str(tmp_path / "s.ptx")] and app.workflow == "pt_xml"
+        app._session_converter()
+        app._sc_take(project.path)
+        _until(lambda: app._pa_plan is not None)
+        assert app._pa_plan.clips
+        # Back from there is back to the converter, not home.
+        app._pa_back()
+        assert app._sc_status.winfo_exists()
+    finally:
+        app.destroy()
+
+
 def test_an_empty_plan_is_not_written(tmp_path):
     pytest.importorskip("aaf2")
     import engines
