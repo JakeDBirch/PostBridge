@@ -731,7 +731,7 @@ def test_a_switched_off_clip_and_a_muted_track_are_read(tmp_path):
 
 def test_a_switched_off_clip_is_left_out_and_covers_nothing(tmp_path):
     ep, mic, seq = _muted(tmp_path)
-    plan = premiere_aaf.plan_sequence(seq, ep)
+    plan = premiere_aaf.plan_sequence(seq, ep, include_muted_tracks=True)
     # The second pull's recording is off, so its camera sound is not
     # covered: the recording stands in for it, from the camera's track.
     # The third pull's camera clip is off: nothing to say about it.
@@ -742,14 +742,22 @@ def test_a_switched_off_clip_is_left_out_and_covers_nothing(tmp_path):
         "Muted in Premiere, sent all the same: A1, A2."]
 
 
-def test_muted_tracks_can_be_left_out(tmp_path):
+def test_muted_tracks_are_left_out_unless_asked_for(tmp_path):
     ep, _mic, seq = _muted(tmp_path)
-    ep["links"] = {}                 # the mix is just a file this time
-    plan = premiere_aaf.plan_sequence(seq, ep, skip_muted_tracks=True)
-    assert plan.track_order == ["A3"] and plan.clips == 1
+    # The recordings sit muted under the mix, and the mix is not sent:
+    # nothing goes, and the plan says including them is what would.
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert plan.clips == 0 and plan.muted_only
     assert plan.notes[:2] == [
         "2 clips switched off in Premiere are left out.",
         "Muted in Premiere and left out: A1, A2."]
+    assert not premiere_aaf.plan_sequence(
+        seq, ep, include_muted_tracks=True).muted_only
+    # Where something live is left to send, that is what goes.
+    ep["links"] = {}                 # the mix is just a file this time
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert plan.track_order == ["A3"] and plan.clips == 1
+    assert not plan.muted_only
 
 
 def test_an_empty_plan_is_not_written(tmp_path):
@@ -783,6 +791,8 @@ def test_the_screen_reads_a_project_and_builds_its_aaf(tmp_path, monkeypatch):
         assert cond()
     try:
         ep, _mic, project = _cut(tmp_path)
+        os.makedirs(str(tmp_path / "muted"))
+        muted_path = str(tmp_path / "muted" / "m.prproj")
         app._ep = ep
         app._premiere_aaf(project.path, from_episode=True)
         _until(lambda: app._pa_plan is not None)
@@ -790,6 +800,19 @@ def test_the_screen_reads_a_project_and_builds_its_aaf(tmp_path, monkeypatch):
         shown = app._pa_list.get("1.0", "end")
         assert "3 clips on 1 track: ADAM" in shown
         assert "camera clips left out" in shown
+        # Muted tracks stay out until asked for; the screen says when that
+        # leaves nothing.
+        _e, _m, muted = _muted(tmp_path / "muted")
+        app._premiere_aaf(muted_path, from_episode=True)
+        _until(lambda: app._pa_plan is not None)
+        assert app._pa_plan.clips == 0
+        assert "Include muted tracks" in app._pa_status.cget("text")
+        app._pa_with_muted.set(True)
+        app._pa_pick(app._pa_seq.get())
+        _until(lambda: app._pa_plan is not None and app._pa_plan.clips)
+        assert app._pa_status.cget("text") == "Ready to build."
+        app._premiere_aaf(project.path, from_episode=True)
+        _until(lambda: app._pa_plan is not None)
         out = str(tmp_path / "EP 1 from Premiere.aaf")
         monkeypatch.setattr(main.filedialog, "asksaveasfilename",
                             lambda **k: out)

@@ -35,9 +35,10 @@ with a hard cut on the other side -- an AAF join is a cut or a crossfade.
 
 A clip switched off in Premiere is left out, and is nothing to the rules
 above: it covers no camera sound and is replaced by nothing.  A muted
-track goes across all the same, and the plan says which were muted -- in
-these projects the recordings sit muted under the mix, which is the one
-thing not wanted -- unless skip_muted_tracks leaves them out.
+track is left out the same way, and the plan says which were muted;
+include_muted_tracks sends them -- for a sequence that keeps its
+recordings muted under the mix, where the muted tracks are all there is
+to send (plan.muted_only says so).
 
 What is not carried: speed changes (the clip plays at normal speed from
 its in point) and nested sequences.  plan.notes says which of those the
@@ -63,6 +64,9 @@ class Plan(object):
         self.track_order = []
         self.notes = []             # what was left out or changed, in words
         self.missing = []           # media files that are not on disk
+        # Nothing goes across, and muted tracks were left out: including
+        # them is what would send something.
+        self.muted_only = False
 
     @property
     def clips(self):
@@ -118,7 +122,7 @@ def _median(values):
 
 
 def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
-                  one_sided=None, skip_muted_tracks=False):
+                  one_sided=None, include_muted_tracks=False):
     """What *seq* sends to Pro Tools: a Plan.
 
     channels : f(path) -> the file's channel count (engines.get_audio_channels
@@ -148,7 +152,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     muted = [t.name for t in seq.audio_tracks if t.muted and t.clips]
     playing = [(t, [c for c in t.clips if not c.muted])
                for t in seq.audio_tracks
-               if not (skip_muted_tracks and t.muted)]
+               if include_muted_tracks or not t.muted]
 
     # Where each source's recordings play, and the offset each camera keeps
     # from its recording: a recording clip and a camera clip of one source
@@ -307,7 +311,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
         "{} clips switched off in Premiere are left out.")
     if muted:
         plan.notes.append("Muted in Premiere{}: {}.".format(
-            " and left out" if skip_muted_tracks else ", sent all the same",
+            ", sent all the same" if include_muted_tracks else " and left out",
             ", ".join(muted)))
     for path in sorted(p for p in lone if lone[p] is not None):
         plan.notes.append("{} has all its sound on one channel: sent as "
@@ -338,6 +342,8 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
         "{} clips have a speed change: they play at normal speed here.")
     say(n["nested"], "{} nested sequence left out.",
         "{} nested sequences left out.")
+    plan.muted_only = bool(muted) and not include_muted_tracks \
+        and not plan.slots
     for path in plan.missing:
         plan.notes.append("Not found, {} clip{} left out: {}".format(
             missing[path], "" if missing[path] == 1 else "s", path))

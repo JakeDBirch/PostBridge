@@ -57,11 +57,11 @@ class PremiereAafMixin:
                                  activebackground=SURF2, highlightthickness=0,
                                  activeforeground=TEXT)
         self._pa_seq_menu.pack(side="left")
-        # A muted track is usually a recording sitting under the mix, which
-        # is wanted in Pro Tools: it goes across unless this is ticked.
-        self._pa_skip_muted = tk.BooleanVar(value=False)
-        tk.Checkbutton(srow, text="Leave out muted tracks",
-                       variable=self._pa_skip_muted, font=FB, bg=BG, fg=TEXT,
+        # A muted track is left out.  A sequence that keeps its recordings
+        # muted under the mix needs them: this sends them.
+        self._pa_with_muted = tk.BooleanVar(value=False)
+        tk.Checkbutton(srow, text="Include muted tracks",
+                       variable=self._pa_with_muted, font=FB, bg=BG, fg=TEXT,
                        selectcolor=SURF2, activebackground=BG,
                        activeforeground=TEXT,
                        command=lambda: self._pa_seq.get() and
@@ -193,7 +193,7 @@ class PremiereAafMixin:
         self._pa_seq.set(name)
         seq = self._pa_project.sequence(name)
         ep = getattr(self, "_ep", None)
-        skip = bool(self._pa_skip_muted.get())
+        with_muted = bool(self._pa_with_muted.get())
         self._pa_plan = None
         self._pa_say("Reading the sequence's files…")
         ticket = self._pa_ticket = object()
@@ -201,7 +201,7 @@ class PremiereAafMixin:
         def _worker():
             try:
                 plan = premiere_aaf.plan_sequence(seq, ep,
-                                                  skip_muted_tracks=skip)
+                                                  include_muted_tracks=with_muted)
             except Exception as exc:
                 msg = "That sequence couldn't be worked out: {}".format(exc)
                 self._ui(lambda: self._pa_ticket is ticket and
@@ -220,6 +220,10 @@ class PremiereAafMixin:
                       "replaced by its recording.")
         if plan.clips:
             self._pa_say("Ready to build.")
+        elif plan.muted_only:
+            self._pa_say("Nothing to send: everything that would go across "
+                         "is on muted tracks. Tick Include muted tracks to "
+                         "send them.", WARN)
         else:
             self._pa_say("Nothing to send.", WARN)
 
