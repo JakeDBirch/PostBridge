@@ -505,6 +505,7 @@ class EpisodeWorkflowMixin:
         links = ep.get("links", {})
         gd = links.get("gdoc") or {}
         return (len(EP.pq_session_list(ep)), links.get("script"), links.get("aaf"),
+                links.get("prproj"),
                 gd.get("id"), gd.get("name"), gd.get("tab_name"),
                 self._ep_script_state()
                 if links.get("script") or gd.get("id") else None)
@@ -528,6 +529,10 @@ class EpisodeWorkflowMixin:
              os.path.basename(links.get("aaf") or "")
              or "choose the Pro Tools session when you open it",
              self._ep_launch_aaf),
+            ("PREMIERE → AAF",
+             os.path.basename(links.get("prproj") or "")
+             or "the episode's Premiere project, back to Pro Tools",
+             self._ep_launch_premiere),
         ]
         for label, note, cmd in rows:
             r = tk.Frame(body, bg=SURF)
@@ -1875,6 +1880,10 @@ class EpisodeWorkflowMixin:
                     if p:
                         out.add(os.path.normcase(p))
         return out
+
+    def _ep_launch_premiere(self):
+        if self._ep_ready():
+            self._premiere_aaf(from_episode=True)
 
     def _ep_launch_aaf(self):
         if not self._ep_ready():

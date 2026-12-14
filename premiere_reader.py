@@ -1,0 +1,293 @@
+"""Read a Premiere Pro project (.prproj): its sequences, tracks and clips.
+
+A .prproj is gzipped XML.  Every object sits at the top level under
+<PremiereData>, carrying an ObjectID (a number) or an ObjectUID (a GUID);
+the others point at it with ObjectRef / ObjectURef.  A clip on a track is
+
+    Sequence > TrackGroups > AudioTrackGroup > AudioClipTrack
+      > AudioClipTrackItem   Start, End on the timeline (Start left out at 0)
+      > SubClip              the clip's name
+      > AudioClip            InPoint, OutPoint in its source
+      > AudioMediaSource > Media   the file (FilePath)
+
+with the channel of the file it plays in the AudioClip's SecondaryContent.
+Times are ticks, 254016000000 to the second, which every audio and video
+rate divides exactly.
+
+    project = read_project(path)
+    seq = project.main()                  # the sequence with the most audio
+    for track in seq.audio_tracks:
+        for clip in track.clips: ...
+
+Worked out on Premiere 2026 projects (Project Version 45).  Not read:
+audio transitions (counted, as Track.transitions), clip gain and
+keyframes, a clip's or track's mute.
+
+Read only: the project is never written.
+"""
+
+import gzip
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+TICKS = 254016000000          # per second
+
+
+class PrprojError(Exception):
+    pass
+
+
+class Clip(object):
+    """One clip on a track.  Times in ticks."""
+
+    def __init__(self, name, start, end, src_in, src_out, path, channel,
+                 nested=None):
+        self.name = name
+        self.start, self.end = start, end            # on the timeline
+        self.src_in, self.src_out = src_in, src_out  # in its source
+        self.path = path            # the media file; None for a nested sequence
+        self.channel = channel      # which channel of the file; None: video
+        self.nested = nested        # the nested sequence's name, or None
+
+    @property
+    def length(self):
+        return self.end - self.start
+
+    @property
+    def retimed(self):
+        """Its source span is not its timeline span: a speed change."""
+        return abs((self.src_out - self.src_in) - self.length) > TICKS // 1000
+
+    def __repr__(self):
+        return "<Clip {} {:.3f}-{:.3f} from {:.3f}>".format(
+            self.name, self.start / TICKS, self.end / TICKS,
+            self.src_in / TICKS)
+
+
+class Track(object):
+    def __init__(self, name, kind):
+        self.name = name            # "A1", "V2": as Premiere numbers them
+        self.kind = kind            # "audio" | "video"
+        self.clips = []             # in timeline order
+        self.transitions = 0        # fades and dissolves on it, not read
+
+
+class Sequence(object):
+    def __init__(self, name):
+        self.name = name
+        self.sample_rate = 48000
+        self.audio_tracks = []
+        self.video_tracks = []
+
+    def audio_clips(self):
+        return [c for t in self.audio_tracks for c in t.clips]
+
+    @property
+    def end(self):
+        ends = [c.end for t in self.audio_tracks + self.video_tracks
+                for c in t.clips]
+        return max(ends) if ends else 0
+
+
+class Project(object):
+    def __init__(self, path):
+        self.path = path
+        self.version = None
+        self.sequences = []
+
+    def main(self):
+        """The sequence with the most audio clips: the episode's cut, among
+        the template sequences a project is started from.  The longest of
+        those that tie."""
+        live = [s for s in self.sequences if s.audio_clips()]
+        if not live:
+            return None
+        return max(live, key=lambda s: (len(s.audio_clips()), s.end))
+
+    def sequence(self, name):
+        for s in self.sequences:
+            if s.name == name:
+                return s
+        return None
+
+
+def _int(el, tag, default=0):
+    t = el.findtext(tag) if el is not None else None
+    try:
+        return int(t)
+    except (TypeError, ValueError):
+        return default
+
+
+def read_project(path):
+    try:
+        with gzip.open(path, "rb") as f:
+            raw = f.read()
+    except (OSError, EOFError) as e:
+        # Very old projects were saved as plain XML.
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            raise PrprojError("Couldn't read {}: {}".format(
+                os.path.basename(path), e))
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as e:
+        raise PrprojError("{} is not a Premiere project: {}".format(
+            os.path.basename(path), e))
+    if root.tag != "PremiereData":
+        raise PrprojError("{} is not a Premiere project.".format(
+            os.path.basename(path)))
+
+    ids, uids = {}, {}
+    for el in root:
+        if el.get("ObjectID"):
+            # An ObjectID is only unique within its kind of reference: the
+            # one <Project ObjectRef="1"/> pointer shares the top level.
+            ids.setdefault(el.get("ObjectID"), el)
+        if el.get("ObjectUID"):
+            uids[el.get("ObjectUID")] = el
+
+    def deref(el):
+        if el is None:
+            return None
+        if el.get("ObjectRef"):
+            return ids.get(el.get("ObjectRef"))
+        if el.get("ObjectURef"):
+            return uids.get(el.get("ObjectURef"))
+        return el
+
+    def source_of(clip_el):
+        """(path, nested sequence name) of a clip's source."""
+        src = deref(clip_el.find("Clip/Source"))
+        if src is None:
+            return None, None
+        media = deref(src.find(".//Media"))
+        if media is not None:
+            return (media.findtext("ActualMediaFilePath")
+                    or media.findtext("FilePath") or None), None
+        seq = deref(src.find(".//Sequence"))
+        if seq is not None:
+            return None, seq.findtext("Name") or "sequence"
+        return None, None
+
+    def read_track(track_el, kind, n):
+        track = Track("{}{}".format("A" if kind == "audio" else "V", n), kind)
+        items = track_el.find("ClipTrack/ClipItems/TrackItems")
+        for ref in (items if items is not None else []):
+            item = deref(ref)
+            if item is None:
+                continue
+            ti = item.find("ClipTrackItem/TrackItem")
+            sub = deref(item.find("ClipTrackItem/SubClip"))
+            clip_el = deref(sub.find("Clip")) if sub is not None else None
+            if ti is None or clip_el is None:
+                continue
+            start, end = _int(ti, "Start"), _int(ti, "End")
+            if end <= start:
+                continue
+            src_in = _int(clip_el, "Clip/InPoint")
+            src_out = _int(clip_el, "Clip/OutPoint", src_in + end - start)
+            path, nested = source_of(clip_el)
+            channel = None
+            if kind == "audio":
+                sec = deref(clip_el.find(
+                    "SecondaryContents/SecondaryContentItem"))
+                channel = _int(sec, "ChannelIndex")
+            track.clips.append(Clip(
+                sub.findtext("Name") or os.path.basename(path or "") or "clip",
+                start, end, src_in, src_out, path, channel, nested))
+        track.clips.sort(key=lambda c: c.start)
+        trans = track_el.find("ClipTrack/TransitionItems/TrackItems")
+        track.transitions = len(trans) if trans is not None else 0
+        return track
+
+    project = Project(path)
+    head = root.find("Project[@ObjectID]")
+    project.version = head.get("Version") if head is not None else None
+    for seq_el in root.findall("Sequence"):
+        seq = Sequence(seq_el.findtext("Name") or "Sequence")
+        for tg in seq_el.findall("TrackGroups/TrackGroup"):
+            group = deref(tg.find("Second"))
+            if group is None or group.tag not in ("AudioTrackGroup",
+                                                  "VideoTrackGroup"):
+                continue
+            kind = "audio" if group.tag == "AudioTrackGroup" else "video"
+            if kind == "audio":
+                per_sample = _int(group, "TrackGroup/FrameRate")
+                if per_sample:
+                    seq.sample_rate = int(round(TICKS / float(per_sample)))
+            tracks = []
+            for n, ref in enumerate(group.findall("TrackGroup/Tracks/Track")):
+                track_el = deref(ref)
+                if track_el is not None:
+                    tracks.append(read_track(track_el, kind, n + 1))
+            if kind == "audio":
+                seq.audio_tracks = tracks
+            else:
+                seq.video_tracks = tracks
+        project.sequences.append(seq)
+    return project
+
+
+def find_project(folder, depth=3):
+    """The Premiere project saved last under *folder* (auto-saves and macOS
+    "._" shadows aside), or None."""
+    best, best_t = None, -1.0
+    folder = os.path.abspath(folder)
+    base = folder.rstrip(os.sep).count(os.sep)
+    for here, dirs, files in os.walk(folder):
+        if here.count(os.sep) - base >= depth:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if not d.startswith(".")
+                   and "auto-save" not in d.lower()
+                   and not d.upper().startswith("OLD")]
+        for name in files:
+            if name.lower().endswith(".prproj") and not name.startswith("._"):
+                p = os.path.join(here, name)
+                try:
+                    t = os.path.getmtime(p)
+                except OSError:
+                    continue
+                if t > best_t:
+                    best, best_t = p, t
+    return best
+
+
+def _tc(ticks):
+    s = ticks / float(TICKS)
+    return "{:d}:{:02d}:{:06.3f}".format(int(s // 3600), int(s % 3600 // 60),
+                                         s % 60)
+
+
+def lines(project):
+    out = ["{}  (project version {})".format(
+        os.path.basename(project.path), project.version)]
+    main = project.main()
+    for seq in project.sequences:
+        out.append("{} {}  {} Hz  {}".format(
+            "*" if seq is main else " ", seq.name, seq.sample_rate,
+            _tc(seq.end)))
+        for t in seq.video_tracks + seq.audio_tracks:
+            if not t.clips:
+                continue
+            files = {}
+            for c in t.clips:
+                key = os.path.basename(c.path) if c.path else "[{}]".format(
+                    c.nested or "no media")
+                if c.channel:
+                    key += " ch{}".format(c.channel + 1)
+                files[key] = files.get(key, 0) + 1
+            out.append("    {:<4}{:>5} clips{}  {}".format(
+                t.name, len(t.clips),
+                "  {} transitions".format(t.transitions) if t.transitions else "",
+                ", ".join("{} ({})".format(k, n) for k, n in files.items())))
+    return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("usage: python premiere_reader.py project.prproj")
+    print("\n".join(lines(read_project(sys.argv[1]))))

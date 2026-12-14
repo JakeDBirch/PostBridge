@@ -1,0 +1,391 @@
+"""Premiere → AAF: reading a .prproj (premiere_reader), deciding what goes
+across (premiere_aaf.plan_sequence) and writing it
+(engines.build_aaf_from_clips).
+
+The project here is written the way Premiere 2026 writes one: every object
+at the top level, pointed at by ObjectRef / ObjectURef, times in ticks.
+"""
+import gzip
+import os
+import sys
+import time
+import wave
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import premiere_aaf
+import premiere_reader
+from premiere_reader import TICKS
+
+S = 48000
+PER_SAMPLE = TICKS // S
+
+
+def T(secs):
+    return int(round(secs * S)) * PER_SAMPLE
+
+
+class _Project(object):
+    """A .prproj in the making."""
+
+    def __init__(self):
+        self.n = 100
+        self.objs = []
+        self.media = {}
+        self.sequences = []
+
+    def _id(self):
+        self.n += 1
+        return str(self.n)
+
+    def _media(self, path, kind):
+        if (path, kind) not in self.media:
+            uid, sid = "media-{}".format(len(self.media)), self._id()
+            self.objs.append(
+                '<Media ObjectUID="{}"><FilePath>{}</FilePath>'
+                '<ActualMediaFilePath>{}</ActualMediaFilePath></Media>'.format(
+                    uid, path, path))
+            self.objs.append(
+                '<{k}MediaSource ObjectID="{i}"><MediaSource>'
+                '<Media ObjectURef="{u}"/></MediaSource></{k}MediaSource>'.format(
+                    k=kind, i=sid, u=uid))
+            self.media[(path, kind)] = sid
+        return self.media[(path, kind)]
+
+    def _clip(self, kind, start, end, src_in, path=None, channel=0,
+              nested=None, src_len=None):
+        if nested:
+            src = self._id()
+            self.objs.append(
+                '<AudioSequenceSource ObjectID="{}"><SequenceSource>'
+                '<Sequence ObjectURef="{}"/></SequenceSource>'
+                '</AudioSequenceSource>'.format(src, nested))
+        else:
+            src = self._media(path, kind)
+        sec, clip, sub, item = (self._id() for _ in range(4))
+        length = (end - start) if src_len is None else src_len
+        if kind == "Audio":
+            self.objs.append(
+                '<SecondaryContent ObjectID="{}"><Content ObjectRef="{}"/>'
+                '<ChannelIndex>{}</ChannelIndex></SecondaryContent>'.format(
+                    sec, src, channel))
+        self.objs.append(
+            '<{k}Clip ObjectID="{i}"><Clip><Source ObjectRef="{s}"/>'
+            '<InPoint>{a}</InPoint><OutPoint>{b}</OutPoint></Clip>{sec}'
+            '</{k}Clip>'.format(
+                k=kind, i=clip, s=src, a=T(src_in), b=T(src_in + length),
+                sec='<SecondaryContents><SecondaryContentItem Index="0" '
+                    'ObjectRef="{}"/></SecondaryContents>'.format(sec)
+                if kind == "Audio" else ""))
+        self.objs.append(
+            '<SubClip ObjectID="{}"><Clip ObjectRef="{}"/><Name>{}</Name>'
+            '</SubClip>'.format(sub, clip, os.path.basename(path or "nest")))
+        self.objs.append(
+            '<{k}ClipTrackItem ObjectID="{i}"><ClipTrackItem><TrackItem>{st}'
+            '<End>{e}</End></TrackItem><SubClip ObjectRef="{s}"/>'
+            '</ClipTrackItem></{k}ClipTrackItem>'.format(
+                k=kind, i=item, s=sub, e=T(end),
+                # Premiere leaves Start out of a clip at the very start.
+                st="<Start>{}</Start>".format(T(start)) if start else ""))
+        return item
+
+    def sequence(self, name, audio=(), video=(), fades=0):
+        """audio / video: one list of clip dicts per track."""
+        uid = "seq-{}".format(len(self.sequences))
+        groups = []
+        for kind, tracks in (("Video", video), ("Audio", audio)):
+            refs = []
+            for clips in tracks:
+                tuid = "track-{}".format(self._id())
+                items = [self._clip(kind, **c) for c in clips]
+                trans = ['<TrackItem Index="{}" ObjectRef="0"/>'.format(i)
+                         for i in range(fades if kind == "Audio" else 0)]
+                fades = 0
+                self.objs.append(
+                    '<{k}ClipTrack ObjectUID="{u}"><ClipTrack><ClipItems>'
+                    '<TrackItems>{items}</TrackItems></ClipItems>'
+                    '<TransitionItems>{t}</TransitionItems></ClipTrack>'
+                    '</{k}ClipTrack>'.format(
+                        k=kind, u=tuid,
+                        items="".join('<TrackItem Index="{}" ObjectRef="{}"/>'
+                                      .format(i, r) for i, r in enumerate(items)),
+                        t="<TrackItems>{}</TrackItems>".format("".join(trans))
+                        if trans else ""))
+                refs.append(tuid)
+            gid = self._id()
+            self.objs.append(
+                '<{k}TrackGroup ObjectID="{g}"><TrackGroup><Tracks>{t}</Tracks>'
+                '<FrameRate>{r}</FrameRate></TrackGroup></{k}TrackGroup>'.format(
+                    k=kind, g=gid, r=PER_SAMPLE,
+                    t="".join('<Track Index="{}" ObjectURef="{}"/>'.format(i, u)
+                              for i, u in enumerate(refs))))
+            groups.append(gid)
+        self.sequences.append(
+            '<Sequence ObjectUID="{}"><TrackGroups>{}</TrackGroups>'
+            '<Name>{}</Name></Sequence>'.format(
+                uid, "".join('<TrackGroup Index="{}"><First>x</First>'
+                             '<Second ObjectRef="{}"/></TrackGroup>'.format(i, g)
+                             for i, g in enumerate(groups)), name))
+        return uid
+
+    def save(self, path):
+        xml = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+               '<PremiereData Version="3"><Project ObjectRef="1"/>'
+               '<Project ObjectID="1" Version="45"/>{}{}</PremiereData>'.format(
+                   "".join(self.sequences), "".join(self.objs)))
+        with gzip.open(path, "wb") as f:
+            f.write(xml.encode("utf-8"))
+        return str(path)
+
+
+def _wav(path, seconds=30, channels=1):
+    os.makedirs(os.path.dirname(str(path)), exist_ok=True)
+    with wave.open(str(path), "w") as w:
+        w.setnchannels(channels); w.setsampwidth(2); w.setframerate(S)
+        w.writeframes(b"\x00\x00" * channels * S * seconds)
+    return str(path)
+
+
+def _episode(tmp_path):
+    """An episode with one guest (a recording and two cameras) and a mix."""
+    root = tmp_path / "ep"
+    mic = _wav(root / "audio" / "01MIC1.WAV")
+    mix = _wav(root / "audio" / "mix.wav", channels=2)
+    cam1 = str(root / "video" / "CAM 1.mp4")
+    cam2 = str(root / "video" / "CAM 2.mp4")
+    ep = {"root": str(root),
+          "sources": {"01MIC1": {"token": "ADAM", "audio": ["audio/01MIC1.WAV"],
+                                 "video": ["video/CAM 1.mp4", "video/CAM 2.mp4"],
+                                 "session": None}},
+          "links": {"mix": "audio/mix.wav"}}
+    return ep, mic, mix, cam1, cam2
+
+
+OFF = 2.5          # the recording runs this far ahead of the cameras
+
+
+def _cut(tmp_path, bare=()):
+    """The episode's sequence: three pulls, the recording on A1 with each
+    camera's sound under it, and the mix.  *bare*: pulls (by number) whose
+    recording clip is missing, so only camera sound plays there."""
+    ep, mic, mix, cam1, cam2 = _episode(tmp_path)
+    pulls = [(0.0, 4.0, 10.0), (5.0, 8.0, 14.0), (9.0, 12.0, 20.0)]
+    p = _Project()
+    p.sequence("TEMPLATE")
+    a1 = [dict(start=a, end=b, src_in=i + OFF, path=mic)
+          for n, (a, b, i) in enumerate(pulls) if n not in bare]
+    cams = [[dict(start=a, end=b, src_in=i, path=cam) for a, b, i in pulls]
+            for cam in (cam1, cam2)]
+    p.sequence("EP 1", audio=[a1] + cams + [
+        [dict(start=0, end=12, src_in=0, path=mix, channel=0)],
+        [dict(start=0, end=12, src_in=0, path=mix, channel=1)]],
+        video=[[dict(start=a, end=b, src_in=i, path=cam1) for a, b, i in pulls]])
+    return ep, mic, premiere_reader.read_project(
+        p.save(tmp_path / "ep.prproj"))
+
+
+def test_a_project_reads_as_sequences_tracks_and_clips(tmp_path):
+    _ep, mic, project = _cut(tmp_path)
+    assert [s.name for s in project.sequences] == ["TEMPLATE", "EP 1"]
+    seq = project.main()
+    assert seq.name == "EP 1" and seq.sample_rate == S
+    assert [t.name for t in seq.audio_tracks] == ["A1", "A2", "A3", "A4", "A5"]
+    assert [len(t.clips) for t in seq.audio_tracks] == [3, 3, 3, 1, 1]
+    assert [t.name for t in seq.video_tracks] == ["V1"]
+    first, second = seq.audio_tracks[0].clips[:2]
+    assert (first.start, first.end, first.src_in) == (0, T(4), T(12.5))
+    assert (second.start, second.end, second.src_in) == (T(5), T(8), T(16.5))
+    assert first.path == mic and first.channel == 0 and not first.retimed
+    assert seq.audio_tracks[4].clips[0].channel == 1
+    assert project.version == "45"
+
+
+def test_a_file_that_is_no_project_says_so(tmp_path):
+    bad = tmp_path / "x.prproj"
+    bad.write_bytes(b"not a project")
+    with pytest.raises(premiere_reader.PrprojError):
+        premiere_reader.read_project(str(bad))
+
+
+def test_the_newest_project_is_found_and_auto_saves_are_not(tmp_path):
+    p = _Project()
+    os.makedirs(str(tmp_path / "01_PROJECT FILES"))
+    old = p.save(tmp_path / "01_PROJECT FILES" / "a.prproj")
+    new = p.save(tmp_path / "01_PROJECT FILES" / "b.prproj")
+    os.makedirs(str(tmp_path / "01_PROJECT FILES" / "Adobe Premiere Pro Auto-Save"))
+    auto = p.save(tmp_path / "01_PROJECT FILES" / "Adobe Premiere Pro Auto-Save"
+                  / "b-1.prproj")
+    now = time.time()
+    os.utime(old, (now - 100, now - 100))
+    os.utime(new, (now - 50, now - 50))
+    os.utime(auto, (now, now))
+    assert premiere_reader.find_project(str(tmp_path)) == new
+
+
+def test_with_no_episode_every_clip_goes_across_as_it_is(tmp_path):
+    _ep, _mic, project = _cut(tmp_path)
+    plan = premiere_aaf.plan_sequence(project.main(), None,
+                                      channels=lambda p: 2 if "mix" in p else 1,
+                                      exists=lambda p: True)
+    assert plan.track_order == ["A1", "A2", "A3", "A4", "A5"]
+    assert plan.clips == 11 and not plan.notes
+    # One channel of a stereo file is that channel alone; a mono file is itself.
+    assert [s[0][1] for s in plan.slots if s[4] in ("A4", "A5")] == [0, 1]
+    assert all(isinstance(s[0], str) for s in plan.slots if s[4] == "A1")
+
+
+def test_the_pool_leaves_out_covered_camera_sound_and_the_mix(tmp_path):
+    ep, mic, project = _cut(tmp_path)
+    plan = premiere_aaf.plan_sequence(project.main(), ep)
+    # The recording alone, on a track named for its token.
+    assert plan.track_order == ["ADAM"]
+    assert [(s[0], s[1], s[2], s[3]) for s in plan.slots] == [
+        (mic, 0, 4 * S, int(12.5 * S)),
+        (mic, 5 * S, 3 * S, int(16.5 * S)),
+        (mic, 9 * S, 3 * S, int(22.5 * S))]
+    assert plan.notes == [
+        "6 camera clips left out: their recordings play there.",
+        "The episode's mix is left out (2 clips)."]
+
+
+def test_camera_sound_with_no_recording_under_it_becomes_the_recording(tmp_path):
+    ep, mic, project = _cut(tmp_path, bare=(1,))
+    plan = premiere_aaf.plan_sequence(project.main(), ep)
+    # Once, on the first camera's track, at the offset the other pulls keep.
+    assert plan.track_order == ["ADAM", "ADAM (2)"]
+    swapped = [s for s in plan.slots if s[4] == "ADAM (2)"]
+    assert swapped == [(mic, 5 * S, 3 * S, int(16.5 * S), "ADAM (2)")]
+    assert "1 camera clip replaced by its recording." in plan.notes
+    assert "5 camera clips left out: their recordings play there." in plan.notes
+
+
+def test_a_camera_nothing_lines_up_stays_camera_sound(tmp_path):
+    ep, _mic, _mix, cam1, _cam2 = _episode(tmp_path)
+    p = _Project()
+    p.sequence("EP", audio=[[dict(start=0, end=4, src_in=10, path=cam1)]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    plan = premiere_aaf.plan_sequence(seq, ep, channels=lambda p: 2,
+                                      exists=lambda p: True)
+    assert plan.slots == [((cam1, 0), 0, 4 * S, 10 * S, "A1")]
+    assert plan.notes[0].startswith("1 camera clip kept as camera sound")
+
+
+def test_what_cannot_be_carried_is_said(tmp_path):
+    ep, mic, _mix, _c1, _c2 = _episode(tmp_path)
+    p = _Project()
+    nest = p.sequence("NEST")
+    p.sequence("EP", fades=2, audio=[[
+        dict(start=0, end=4, src_in=1, path=mic, src_len=8),   # at 200%
+        dict(start=5, end=6, src_in=0, nested=nest),
+        dict(start=7, end=8, src_in=0, path=str(tmp_path / "gone.wav"))]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    assert seq.audio_tracks[0].clips[0].retimed
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert plan.slots == [(mic, 0, 4 * S, 1 * S, "ADAM")]
+    assert plan.notes[:3] == [
+        "1 clip has a speed change: it plays at normal speed here.",
+        "1 nested sequence left out.",
+        "2 fades and dissolves not carried."]
+    assert plan.notes[3].startswith("Not found, 1 clip left out: ")
+    assert plan.missing == [str(tmp_path / "gone.wav")]
+
+
+def test_a_project_from_another_machine_uses_the_episodes_files(tmp_path):
+    ep, mic, _mix, _c1, _c2 = _episode(tmp_path)
+    p = _Project()
+    p.sequence("EP", audio=[[dict(start=0, end=4, src_in=1,
+                                  path="/Volumes/Jordan/GF/audio/01MIC1.WAV")]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert plan.slots == [(os.path.normpath(mic), 0, 4 * S, 1 * S, "ADAM")] \
+        or plan.slots == [(mic, 0, 4 * S, 1 * S, "ADAM")]
+    assert not plan.missing
+
+
+def test_the_aaf_holds_the_clips_where_the_sequence_has_them(tmp_path):
+    pytest.importorskip("aaf2")
+    import engines
+    import pt_check
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    ep, _mic, project = _cut(tmp_path, bare=(1,))
+    # The mix too this time: one channel of a stereo file.
+    ep["links"] = {}
+    plan = premiere_aaf.plan_sequence(project.main(), ep)
+    assert plan.track_order == ["ADAM", "ADAM (2)", "A4", "A5"]
+    out = str(tmp_path / "out" / "cut.aaf")
+    os.makedirs(os.path.dirname(out))
+    said = []
+    engines.build_aaf_from_clips(plan.slots, plan.track_order, plan.name,
+                                 plan.sample_rate, out, progress_cb=said.append)
+    got = sorted((c.track, c.source, round(c.pos, 4), round(c.length, 4),
+                  round(c.src_start, 4)) for c in pt_check.read_aaf_clips(out))
+    assert got == sorted([
+        ("ADAM", "01MIC1.WAV", 0.0, 4.0, 12.5),
+        ("ADAM", "01MIC1.WAV", 9.0, 3.0, 22.5),
+        ("ADAM (2)", "01MIC1.WAV", 5.0, 3.0, 16.5),
+        ("A4", "mix.wav", 0.0, 12.0, 0.0),
+        ("A5", "mix.wav", 0.0, 12.0, 0.0)])
+    # The recording once, each channel of the mix as a mono file of its own.
+    made = [f for f in os.listdir(str(tmp_path / "out" / "cut Audio Files"))
+            if not f.startswith("_")]
+    assert len(made) == 3
+    for name in made:
+        with wave.open(str(tmp_path / "out" / "cut Audio Files" / name)) as w:
+            assert w.getnchannels() == 1 and w.getframerate() == S
+
+
+def test_an_empty_plan_is_not_written(tmp_path):
+    pytest.importorskip("aaf2")
+    import engines
+    with pytest.raises(RuntimeError, match="Nothing to export"):
+        engines.build_aaf_from_clips([], [], "x", S, str(tmp_path / "x.aaf"))
+
+
+def test_the_screen_reads_a_project_and_builds_its_aaf(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    pytest.importorskip("aaf2")
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("no display")
+    import engines
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    try:
+        import main
+        app = main.App()
+    except tk.TclError as e:
+        pytest.skip("Tk unavailable: {}".format(e))
+    app.withdraw()
+
+    def _until(cond, secs=30):
+        end = time.time() + secs
+        while time.time() < end and not cond():
+            app._pump_ui()
+            app.update()
+            time.sleep(0.02)
+        assert cond()
+    try:
+        ep, _mic, project = _cut(tmp_path)
+        app._ep = ep
+        app._premiere_aaf(project.path, from_episode=True)
+        _until(lambda: app._pa_plan is not None)
+        assert app._pa_seq.get() == "EP 1"
+        shown = app._pa_list.get("1.0", "end")
+        assert "3 clips on 1 track: ADAM" in shown
+        assert "camera clips left out" in shown
+        out = str(tmp_path / "EP 1 from Premiere.aaf")
+        monkeypatch.setattr(main.filedialog, "asksaveasfilename",
+                            lambda **k: out)
+        import premiere_view
+        monkeypatch.setattr(premiere_view.filedialog, "asksaveasfilename",
+                            lambda **k: out)
+        app._pa_build()
+        _until(lambda: app._pa_building is None)
+        assert os.path.isfile(out), app._pa_status.cget("text")
+        assert app._pa_status.cget("text").startswith("Built ")
+    finally:
+        app._ep = None
+        app.destroy()

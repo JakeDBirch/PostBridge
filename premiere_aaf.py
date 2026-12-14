@@ -1,0 +1,238 @@
+"""A Premiere sequence as an AAF for Pro Tools.
+
+    project = premiere_reader.read_project(path)
+    plan = plan_sequence(project.main(), ep)       # ep: the episode, or None
+    engines.build_aaf_from_clips(plan.slots, plan.track_order, name,
+                                 plan.sample_rate, out_path)
+
+Every audio clip of the sequence goes across where it sits, on its track.
+With an episode, its pool says what each file is, and three things change:
+
+  * the episode's mix is left out: it is what Pro Tools made;
+  * a camera's sound is left out wherever its source's recording plays on
+    another track under at least half of it -- the recording is the sound
+    to mix;
+  * a camera's sound with no recording under it is replaced by the
+    recording, at the offset the two keep everywhere else in the sequence
+    (once, however many cameras of the source play there).
+
+and a track that plays one token's recordings is named for the token.
+
+What is not carried: fades and dissolves, clip gain and keyframes, speed
+changes (the clip plays at normal speed from its in point), and nested
+sequences.  plan.notes says which of those the sequence had.
+"""
+
+import os
+
+from premiere_reader import TICKS
+
+
+class Plan(object):
+    def __init__(self, name, sample_rate):
+        self.name = name
+        self.sample_rate = sample_rate
+        # [(source, timeline start, length, source in, track)], samples; a
+        # source is a path, or (path, channel) for one channel of a file.
+        self.slots = []
+        self.track_order = []
+        self.notes = []             # what was left out or changed, in words
+        self.missing = []           # media files that are not on disk
+
+    @property
+    def clips(self):
+        return len(self.slots)
+
+    def summary(self):
+        out = ["{} clip{} on {} track{}: {}".format(
+            self.clips, "" if self.clips == 1 else "s",
+            len(self.track_order), "" if len(self.track_order) == 1 else "s",
+            ", ".join(self.track_order))]
+        return out + self.notes
+
+
+def _key(path):
+    return os.path.basename(path or "").lower()
+
+
+def _pool(ep):
+    """What the episode says each file is, by file name:
+    {name: (kind, source name)} with kind "audio" | "video" | "mix", and
+    {name: path on this machine}."""
+    kinds, paths = {}, {}
+    if not ep:
+        return kinds, paths
+    import episode as EP
+    for name, src in (ep.get("sources") or {}).items():
+        for kind in ("video", "audio"):       # a recording wins a shared name
+            for r in src.get(kind) or []:
+                kinds[_key(r)] = (kind, name)
+                paths[_key(r)] = EP.absp(ep, r)
+    mix = (ep.get("links") or {}).get("mix")
+    if mix:
+        kinds[_key(mix)] = ("mix", None)
+        paths[_key(mix)] = EP.absp(ep, mix)
+    return kinds, paths
+
+
+def _samples(ticks, sr):
+    return int(round(ticks * sr / float(TICKS)))
+
+
+def _covered(clip, spans):
+    """Whether *spans* [(start, end)] play under at least half of *clip*."""
+    got = 0
+    for a, b in spans:
+        got += max(0, min(b, clip.end) - max(a, clip.start))
+    return got >= 0.5 * clip.length
+
+
+def _median(values):
+    values = sorted(values)
+    return values[len(values) // 2]
+
+
+def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile):
+    """What *seq* sends to Pro Tools: a Plan.
+
+    channels : f(path) -> the file's channel count (engines.get_audio_channels
+               when left out).  A clip playing one channel of a file with
+               several is written as that channel alone.
+    """
+    if channels is None:
+        import engines
+        channels = engines.get_audio_channels
+    kinds, pool_paths = _pool(ep)
+    labels = {}
+    if ep:
+        import episode as EP
+        for name, src in (ep.get("sources") or {}).items():
+            label = EP.label_of(src) or ""
+            labels[name] = "VO" if label.startswith("VO: ") else label
+
+    def what(clip):
+        return kinds.get(_key(clip.path), (None, None))
+
+    # Where each source's recordings play, and the offset each camera keeps
+    # from its recording: a recording clip and a camera clip of one source
+    # that start together say how far apart the two files' clocks are.
+    rec_spans, rec_at = {}, {}
+    for t in seq.audio_tracks:
+        for c in t.clips:
+            kind, src = what(c)
+            if kind == "audio":
+                rec_spans.setdefault(src, []).append((c.start, c.end))
+                rec_at.setdefault((src, c.start), c)
+    offsets = {}                    # camera file -> [recording path, ticks]
+    for t in seq.audio_tracks:
+        for c in t.clips:
+            kind, src = what(c)
+            rec = rec_at.get((src, c.start)) if kind == "video" else None
+            if rec is not None:
+                offsets.setdefault(_key(c.path), {}).setdefault(
+                    rec.path, []).append(rec.src_in - c.src_in)
+    for cam, by_rec in offsets.items():
+        path = max(by_rec, key=lambda p: len(by_rec[p]))
+        offsets[cam] = (path, _median(by_rec[path]))
+
+    plan = Plan(seq.name, seq.sample_rate)
+    sr = seq.sample_rate
+    n = {"mix": 0, "covered": 0, "swapped": 0, "camera": 0, "nested": 0,
+         "retimed": 0, "fades": 0}
+    missing = {}
+    names = {}                      # track -> the labels of what it plays
+    wide = {}                       # path -> its channel count
+    swapped = set()                 # (recording, start, end) already sent
+
+    def source(path, channel):
+        if path not in wide:
+            wide[path] = channels(path) or 1
+        return (path, channel) if wide[path] > 1 else path
+
+    for t in seq.audio_tracks:
+        n["fades"] += t.transitions
+        for c in t.clips:
+            if c.path is None:
+                n["nested"] += 1
+                continue
+            kind, src = what(c)
+            if kind == "mix":
+                n["mix"] += 1
+                continue
+            path, src_in, channel = c.path, c.src_in, c.channel
+            if kind == "video":
+                if _covered(c, rec_spans.get(src, ())):
+                    n["covered"] += 1
+                    continue
+                if _key(c.path) in offsets:
+                    path, off = offsets[_key(c.path)]
+                    if (path, c.start, c.end) in swapped:
+                        n["covered"] += 1     # another camera's clip did it
+                        continue
+                    swapped.add((path, c.start, c.end))
+                    src_in, channel = max(0, c.src_in + off), 0
+                    kind = "audio"
+                    n["swapped"] += 1
+                else:
+                    n["camera"] += 1
+            if not exists(path):
+                # The project may name another machine's drive: the pool
+                # knows where the file is here.
+                here = pool_paths.get(_key(path))
+                if here and exists(here):
+                    path = here
+                else:
+                    missing[path] = missing.get(path, 0) + 1
+                    continue
+            if c.retimed:
+                n["retimed"] += 1
+            plan.slots.append((source(path, channel or 0),
+                               _samples(c.start, sr), _samples(c.length, sr),
+                               _samples(src_in, sr), t.name))
+            names.setdefault(t.name, set()).add(
+                labels.get(src) if kind == "audio" else None)
+
+    # A track that plays one token's recordings takes the token's name.
+    renamed, used = {}, set()
+    for t in seq.audio_tracks:
+        if t.name not in names:
+            continue
+        label = next(iter(names[t.name])) if len(names[t.name]) == 1 else None
+        name = label or t.name
+        k = 2
+        while name in used:
+            name = "{} ({})".format(label or t.name, k)
+            k += 1
+        used.add(name)
+        renamed[t.name] = name
+        plan.track_order.append(name)
+    plan.slots = [(s, a, d, i, renamed[tn]) for s, a, d, i, tn in plan.slots]
+    plan.missing = sorted(missing)
+
+    def say(count, one, many):
+        if count:
+            plan.notes.append((one if count == 1 else many).format(count))
+    say(n["covered"],
+        "{} camera clip left out: its recording plays there.",
+        "{} camera clips left out: their recordings play there.")
+    say(n["swapped"],
+        "{} camera clip replaced by its recording.",
+        "{} camera clips replaced by their recordings.")
+    say(n["camera"],
+        "{} camera clip kept as camera sound: nothing in the sequence "
+        "says where its recording lines up.",
+        "{} camera clips kept as camera sound: nothing in the sequence "
+        "says where their recordings line up.")
+    say(n["mix"], "The episode's mix is left out ({} clip).",
+        "The episode's mix is left out ({} clips).")
+    say(n["retimed"],
+        "{} clip has a speed change: it plays at normal speed here.",
+        "{} clips have a speed change: they play at normal speed here.")
+    say(n["nested"], "{} nested sequence left out.",
+        "{} nested sequences left out.")
+    say(n["fades"], "{} fade or dissolve not carried.",
+        "{} fades and dissolves not carried.")
+    for path in plan.missing:
+        plan.notes.append("Not found, {} clip{} left out: {}".format(
+            missing[path], "" if missing[path] == 1 else "s", path))
+    return plan

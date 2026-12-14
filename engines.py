@@ -7096,6 +7096,342 @@ def repoint_aafs_under(root, depth=5):
     return out
 
 
+def _aaf_wave_summary(n_ch, s_rate, n_bits):
+    """A minimal RIFF/WAVE header for WAVEDescriptor.Summary: exactly the
+    format Premiere Pro writes, which Pro Tools expects."""
+    import struct
+    blk   = n_ch * (n_bits // 8)
+    brate = s_rate * blk
+    fmt   = struct.pack('<HHIIHH', 1, n_ch, s_rate, brate, blk, n_bits)
+    hdr   = (b'RIFF' + struct.pack('<I', 36) +
+             b'WAVE' +
+             b'fmt ' + struct.pack('<I', 16) + fmt +
+             b'data' + struct.pack('<I', 0))
+    return list(hdr)
+
+
+def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
+               out_path, _prog, _check_cancel):
+    """Write the AAF: one track per name in *track_order*, its clips from
+    *slots*, then the marker tracks.
+
+    slots       : [(source, timeline start, length, source in, track name)],
+                  samples at *sr*, in timeline order within a track.  A
+                  source is a file path -- or (path, channel) for one
+                  channel of a file, which is written as a mono file.
+    slot_fades  : [(fade in, fade out)] per slot, samples.
+    marker_tracks : [(track name, [(position, label)])].
+    Each source is converted once into "<name> Audio Files" beside the AAF.
+    """
+    sample_rate   = aaf2.rational.AAFRational("{}/1".format(sr))
+    _wave_summary = _aaf_wave_summary
+    _file_uri     = aaf_file_uri
+
+    def s2sa(secs):
+        return round(secs * sr)
+
+    def basename(src):
+        return os.path.basename(src[0] if isinstance(src, tuple) else src)
+
+    # ── Create audio output directory ─────────────────────────────────────────
+    # All converted WAVs land in "{aaf_stem} Audio Files/" next to the AAF.
+    # Files are named after the SourceMob's UMID (SMPTE ID) — the same
+    # convention Premiere/Avid uses — so Pro Tools can resolve them
+    # automatically without a manual relink step.
+    # A re-export ("name v2.aaf", see fresh_aaf_path) shares the first one's
+    # folder: the audio is the same, and need not be converted again.
+    aaf_stem    = aaf_base_stem(out_path)
+    audio_dir   = os.path.join(os.path.dirname(os.path.abspath(out_path)),
+                               aaf_stem + " Audio Files")
+    os.makedirs(audio_dir, exist_ok=True)
+    ff          = _ffmpeg_cmd()
+    unique_srcs = list(dict.fromkeys(s[0] for s in slots))
+
+    # 2-second silent WAV used as source for every marker clip.
+    # Must be at least ~0.5 s so Pro Tools renders the clip wide enough to
+    # show its name label in the track.
+    marker_dur_sa   = sr * 2         # 2 seconds in samples
+    marker_wav_path = os.path.join(audio_dir, "_part_markers.wav")
+    try:
+        with wave.open(marker_wav_path, "w") as _wf:
+            _wf.setnchannels(1); _wf.setsampwidth(3); _wf.setframerate(sr)
+            _wf.writeframes(b"\x00" * 3 * marker_dur_sa)   # 2 seconds of silence
+    except Exception:
+        marker_wav_path = None
+
+    with aaf2.open(out_path, "w") as f:
+        comp_mob = f.create.CompositionMob(seq_name)
+        comp_mob.usage = "Usage_TopLevel"
+        f.content.mobs.append(comp_mob)
+
+        # ── One timeline slot per track ───────────────────────────────────────
+        track_seqs    = {}   # track_name → Sequence
+        track_lengths = {}   # track_name → samples written so far (O(1) gap calc)
+        for track_name in track_order:
+            seq        = f.create.Sequence(media_kind="sound")
+            comp_slot  = comp_mob.create_timeline_slot(sample_rate)
+            comp_slot.segment = seq
+            comp_slot.name    = track_name   # becomes the Pro Tools track label
+            track_seqs[track_name]    = seq
+            track_lengths[track_name] = 0
+
+        # ── Marker tracks (PARTS, MUSIC, SFX, NOTES) — after the audio ───────
+        marker_seqs = []
+        for mt_name, mt_points in (marker_tracks if marker_wav_path else []):
+            mt_seq  = f.create.Sequence(media_kind="sound")
+            mt_slot = comp_mob.create_timeline_slot(sample_rate)
+            mt_slot.segment = mt_seq
+            mt_slot.name    = mt_name
+            marker_seqs.append((mt_seq, mt_points))
+
+        # ── One SourceMob + MasterMob per unique source file ─────────────────
+        # The SourceMob is created FIRST so its MobID (UMID) is known before
+        # we convert the WAV.  The WAV is then saved as "{UMID}.wav", which
+        # is exactly the filename Pro Tools looks for when opening a linked AAF
+        # (the same convention used by Premiere when exporting AAF + audio).
+        file_mobs = {}
+        file_lens = {}     # src -> length of its converted audio, samples
+        n_srcs    = len(unique_srcs)
+
+        for src_i, src in enumerate(unique_srcs):
+            _check_cancel()
+
+            # Preserve the source channel layout up to stereo.  Anything wider
+            # (5.1, 7.1, etc.) is folded to stereo so Pro Tools doesn't choke.
+            # Mono sources stay mono — no upmix.
+            src_path, src_ch = src if isinstance(src, tuple) else (src, None)
+            src_chans = 1 if src_ch is not None \
+                else min(get_audio_channels(src_path), 2)
+
+            # Deterministic WAV name: SHA-1 of absolute source path + channel
+            # count + sample rate.  Including conversion parameters means a
+            # change (e.g. mono→stereo on rebuild) forces a fresh conversion
+            # rather than silently reusing the wrong file.
+            src_hash = hashlib.sha1(
+                "{}|{}|{}{}".format(
+                    os.path.abspath(src_path), src_chans, sr,
+                    "" if src_ch is None else "|c{}".format(src_ch)
+                ).encode()
+            ).hexdigest()[:32].upper()
+            wav_name = src_hash + ".wav"
+            wav_path = os.path.join(audio_dir, wav_name)
+
+            if os.path.isfile(wav_path):
+                _prog("File {} of {}  —  {}  [skipping — already converted]".format(
+                    src_i + 1, n_srcs, basename(src)))
+            else:
+                ch_label = "stereo" if src_chans == 2 else "mono"
+                _prog("Converting file {} of {}  —  {}  ({})".format(
+                    src_i + 1, n_srcs, basename(src), ch_label))
+                cmd = ff + [
+                    "-y", "-i", src_path,
+                    "-vn",                      # audio only
+                ] + (["-af", "pan=mono|c0=c{}".format(src_ch)]   # that channel
+                     if src_ch is not None else
+                     ["-ac", str(src_chans)]    # preserve mono/stereo; fold >2ch
+                     ) + [
+                    "-ar", str(sr),             # resample to session rate
+                    "-c:a", "pcm_s24le",        # 24-bit PCM
+                    wav_path,
+                ]
+                # A source that will not convert stops the export.  It used
+                # to be linked as it was instead -- a video, an m4a -- which
+                # Pro Tools refuses on import, long after anything here could
+                # say why.
+                try:
+                    r = _run(cmd, capture_output=True, timeout=600)
+                    why = "" if r.returncode == 0 else (
+                        (r.stderr or b"").decode(errors="replace").strip()
+                        .splitlines() or ["ffmpeg failed"])[-1]
+                except BuildCancelled:
+                    raise
+                except Exception as exc:
+                    why = str(exc).splitlines()[0] if str(exc) else repr(exc)
+                if why:
+                    try:
+                        os.remove(wav_path)      # a part-written file
+                    except OSError:
+                        pass
+                    if has_audio_track(src_path) is False:
+                        why = "it has no audio track"
+                    raise RuntimeError(
+                        "Couldn't make audio for the AAF from {}: {}".format(
+                            basename(src), why))
+
+            # ── SourceMob (physical file) ─────────────────────────────────────
+            src_mob = f.create.SourceMob()
+            f.content.mobs.append(src_mob)
+            src_mob.name = basename(src)   # human-readable name shown in Pro Tools
+
+            n_chan      = src_chans
+            file_dur_s  = get_media_duration(wav_path) or 7200.0
+            file_dur_sa = s2sa(file_dur_s)
+            bits        = 24
+            blk         = n_chan * (bits // 8)
+
+            # SourceMob slot: null SourceClip (end-of-chain) — matches Premiere
+            src_slot         = src_mob.create_timeline_slot(sample_rate)
+            src_slot.name    = "A1"
+            sc               = f.create.SourceClip(media_kind="sound",
+                                                   length=file_dur_sa)
+            src_slot.segment = sc
+
+            # WAVEDescriptor with embedded RIFF header — what Pro Tools expects
+            desc = f.create.WAVEDescriptor()
+            desc["Summary"].value    = _wave_summary(n_chan, sr, bits)
+            desc["SampleRate"].value = sample_rate
+            desc.length              = file_dur_sa
+            try:
+                desc["ContainerFormat"].value = f.dictionary.lookup_containerdef(
+                    "ContainerDef_AAFKLV")
+            except Exception:
+                pass
+            src_mob.descriptor = desc
+
+            # NetworkLocator — percent-encoded URI matching Premiere's format
+            # NOTE: desc.locator returns a new throwaway list each access;
+            # desc["Locator"].append() is the only API that actually persists.
+            loc = f.create.NetworkLocator()
+            loc["URLString"].value = _file_uri(wav_path)
+            src_mob.descriptor["Locator"].append(loc)
+
+            # ── MasterMob (clip mob) ──────────────────────────────────────────
+            master      = f.create.MasterMob(basename(src))  # original filename = clip name in PT
+            master_slot = master.create_timeline_slot(sample_rate)
+            master_slot.segment = src_mob.create_source_clip(
+                slot_id=src_slot.slot_id, media_kind="sound")
+            f.content.mobs.append(master)
+            file_mobs[src] = (master, master_slot)
+            file_lens[src] = file_dur_sa
+
+        _prog("Writing AAF timeline ({} clips)…".format(len(slots)))
+
+        dissolve = _aaf_dissolve_maker(f) \
+            if any(a or b for a, b in slot_fades) else None
+
+        by_track, fades_by_track = {}, {}
+        for sl, fd in zip(slots, slot_fades):
+            by_track.setdefault(sl[4], []).append(sl)
+            fades_by_track.setdefault(sl[4], []).append(fd)
+
+        for track_name, clips in by_track.items():
+            seq = track_seqs[track_name]
+            joins = join_fades(
+                [(c[1], c[2], c[3]) for c in clips], fades_by_track[track_name],
+                lambda i, clips=clips: file_lens.get(clips[i][0], 0)
+                - (clips[i][3] + clips[i][2]))
+
+            prev_end = 0
+            for i, (filepath, start_sa, dur_sa, src_in_sa, _tn) in enumerate(clips):
+                master, master_slot = file_mobs[filepath]
+                head, tail = joins[i], joins[i + 1]
+                lead = head[1] if head[0] == "x" else 0
+                trail = tail[2] if tail[0] == "x" else 0
+                if head[0] == "f":
+                    # Silence up to the clip.  A fade overlaps what it
+                    # fades from or to, so the filler is longer by each.
+                    fill = (start_sa - prev_end) + head[1] + head[2]
+                    if fill > 0:
+                        seq.components.append(
+                            f.create.Filler(media_kind="sound", length=fill))
+                    if head[2]:
+                        seq.components.append(dissolve(head[2], 0))
+                clip = master.create_source_clip(
+                    slot_id=master_slot.slot_id,
+                    length=dur_sa + lead + trail, start=src_in_sa - lead)
+                seq.components.append(clip)
+                if tail[0] == "x":
+                    # From `pre` before the cut to `post` after it: the
+                    # cut point is `pre` into the transition.
+                    seq.components.append(dissolve(tail[1] + tail[2], tail[1]))
+                elif tail[1]:
+                    seq.components.append(dissolve(tail[1], tail[1]))
+                    if i == len(clips) - 1:
+                        seq.components.append(
+                            f.create.Filler(media_kind="sound", length=tail[1]))
+                prev_end = start_sa + dur_sa
+            track_lengths[track_name] = prev_end
+
+        # ── Marker clips ──────────────────────────────────────────────────────
+        # DescriptiveMarker/EventMobSlot objects are not surfaced by Pro Tools
+        # on AAF import.  Instead each marker track holds one named clip of
+        # the silent marker WAV per mark; Pro Tools shows the clip names
+        # inline on the track.  A clip runs two seconds, or up to the next
+        # mark on its track if that comes sooner -- a track holds one clip
+        # at a time, and an overlap would push every later mark out of place.
+        if marker_seqs:
+            # SourceMob for the silent marker WAV
+            mk_src = f.create.SourceMob()
+            mk_src.name = "_part_markers"
+            f.content.mobs.append(mk_src)
+            mk_src_slot      = mk_src.create_timeline_slot(sample_rate)
+            mk_src_slot.name = "A1"
+            mk_src_slot.segment = f.create.SourceClip(media_kind="sound",
+                                                       length=marker_dur_sa)
+            mk_desc = f.create.WAVEDescriptor()
+            mk_desc["Summary"].value    = _wave_summary(1, sr, 24)
+            mk_desc["SampleRate"].value = sample_rate
+            mk_desc.length              = marker_dur_sa
+            try:
+                mk_desc["ContainerFormat"].value = f.dictionary.lookup_containerdef(
+                    "ContainerDef_AAFKLV")
+            except Exception:
+                pass
+            mk_src.descriptor = mk_desc
+            mk_loc = f.create.NetworkLocator()
+            mk_loc["URLString"].value = _file_uri(marker_wav_path)
+            mk_src.descriptor["Locator"].append(mk_loc)
+
+            for mt_seq, mt_points in marker_seqs:
+                mt_cur = 0
+                for n, (pos_sa, label) in enumerate(mt_points):
+                    pos_sa = max(pos_sa, mt_cur)   # two on one sample: next one waits
+                    nxt = mt_points[n + 1][0] if n + 1 < len(mt_points) else None
+                    dur_sa = marker_dur_sa if nxt is None else                         max(1, min(marker_dur_sa, nxt - pos_sa))
+                    # MasterMob whose name becomes the clip label in Pro Tools
+                    mk_master      = f.create.MasterMob(label)
+                    mk_master_slot = mk_master.create_timeline_slot(sample_rate)
+                    mk_master_slot.name    = "A1"
+                    mk_master_slot.segment = mk_src.create_source_clip(
+                        slot_id=mk_src_slot.slot_id, media_kind="sound")
+                    f.content.mobs.append(mk_master)
+                    if pos_sa > mt_cur:
+                        mt_seq.components.append(
+                            f.create.Filler(media_kind="sound",
+                                            length=pos_sa - mt_cur))
+                    clip = mk_master.create_source_clip(
+                        slot_id=mk_master_slot.slot_id, length=dur_sa, start=0)
+                    mt_seq.components.append(clip)
+                    mt_cur = pos_sa + dur_sa
+
+
+
+def build_aaf_from_clips(slots, track_order, seq_name, sr, out_path,
+                         progress_cb=None, cancel_event=None):
+    """An AAF of plain clips -- a sequence read from somewhere else (see
+    premiere_aaf.plan_sequence), with no script behind it.  slots and
+    track_order as _write_aaf takes them; no fades, no marker tracks."""
+    if not HAS_AAF:
+        raise RuntimeError("pyaaf2 is not installed. Run: pip install pyaaf2")
+    if not slots:
+        raise RuntimeError("Nothing to export: the sequence has no audio "
+                           "clips to send.")
+
+    def _prog(msg):
+        if callable(progress_cb):
+            progress_cb(msg)
+
+    def _check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise BuildCancelled("Build cancelled by user")
+
+    # A track holds one clip at a time, in timeline order.
+    slots = sorted(slots, key=lambda s: (track_order.index(s[4]), s[1]))
+    _write_aaf(slots, [(0, 0)] * len(slots), list(track_order), [], seq_name,
+               sr, out_path, _prog, _check_cancel)
+    return out_path
+
+
 def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
               seq_fps=24, seq_sr=48000, vo_takes_with_offset=None,
               out_path="output.aaf", progress_cb=None, cancel_event=None,
@@ -7132,23 +7468,6 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
     """
     if not HAS_AAF:
         raise RuntimeError("pyaaf2 is not installed. Run: pip install pyaaf2")
-
-    import struct as _struct
-    from urllib.parse import quote as _url_quote
-
-    def _wave_summary(n_ch, s_rate, n_bits):
-        """Build a minimal RIFF/WAVE header for WAVEDescriptor.Summary.
-        This is exactly the format Premiere Pro writes, which Pro Tools expects."""
-        blk   = n_ch * (n_bits // 8)
-        brate = s_rate * blk
-        fmt   = _struct.pack('<HHIIHH', 1, n_ch, s_rate, brate, blk, n_bits)
-        hdr   = (b'RIFF' + _struct.pack('<I', 36) +
-                 b'WAVE' +
-                 b'fmt ' + _struct.pack('<I', 16) + fmt +
-                 b'data' + _struct.pack('<I', 0))
-        return list(hdr)
-
-    _file_uri = aaf_file_uri
 
     def _prog(msg):
         if callable(progress_cb):
@@ -7334,270 +7653,8 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
 
     track_order = sorted(seen_tracks, key=_track_sort_key)
 
-    # ── Create audio output directory ─────────────────────────────────────────
-    # All converted WAVs land in "{aaf_stem} Audio Files/" next to the AAF.
-    # Files are named after the SourceMob's UMID (SMPTE ID) — the same
-    # convention Premiere/Avid uses — so Pro Tools can resolve them
-    # automatically without a manual relink step.
-    # A re-export ("name v2.aaf", see fresh_aaf_path) shares the first one's
-    # folder: the audio is the same, and need not be converted again.
-    aaf_stem    = aaf_base_stem(out_path)
-    audio_dir   = os.path.join(os.path.dirname(os.path.abspath(out_path)),
-                               aaf_stem + " Audio Files")
-    os.makedirs(audio_dir, exist_ok=True)
-    ff          = _ffmpeg_cmd()
-    unique_srcs = list(dict.fromkeys(s[0] for s in slots))
-
-    # 2-second silent WAV used as source for every marker clip.
-    # Must be at least ~0.5 s so Pro Tools renders the clip wide enough to
-    # show its name label in the track.
-    marker_dur_sa   = sr * 2         # 2 seconds in samples
-    marker_wav_path = os.path.join(audio_dir, "_part_markers.wav")
-    try:
-        with wave.open(marker_wav_path, "w") as _wf:
-            _wf.setnchannels(1); _wf.setsampwidth(3); _wf.setframerate(sr)
-            _wf.writeframes(b"\x00" * 3 * marker_dur_sa)   # 2 seconds of silence
-    except Exception:
-        marker_wav_path = None
-
-    with aaf2.open(out_path, "w") as f:
-        comp_mob = f.create.CompositionMob(seq_name)
-        comp_mob.usage = "Usage_TopLevel"
-        f.content.mobs.append(comp_mob)
-
-        # ── One timeline slot per track ───────────────────────────────────────
-        track_seqs    = {}   # track_name → Sequence
-        track_lengths = {}   # track_name → samples written so far (O(1) gap calc)
-        for track_name in track_order:
-            seq        = f.create.Sequence(media_kind="sound")
-            comp_slot  = comp_mob.create_timeline_slot(sample_rate)
-            comp_slot.segment = seq
-            comp_slot.name    = track_name   # becomes the Pro Tools track label
-            track_seqs[track_name]    = seq
-            track_lengths[track_name] = 0
-
-        # ── Marker tracks (PARTS, MUSIC, SFX, NOTES) — after the audio ───────
-        marker_seqs = []
-        for mt_name, mt_points in (marker_tracks if marker_wav_path else []):
-            mt_seq  = f.create.Sequence(media_kind="sound")
-            mt_slot = comp_mob.create_timeline_slot(sample_rate)
-            mt_slot.segment = mt_seq
-            mt_slot.name    = mt_name
-            marker_seqs.append((mt_seq, mt_points))
-
-        # ── One SourceMob + MasterMob per unique source file ─────────────────
-        # The SourceMob is created FIRST so its MobID (UMID) is known before
-        # we convert the WAV.  The WAV is then saved as "{UMID}.wav", which
-        # is exactly the filename Pro Tools looks for when opening a linked AAF
-        # (the same convention used by Premiere when exporting AAF + audio).
-        file_mobs = {}
-        file_lens = {}     # src -> length of its converted audio, samples
-        n_srcs    = len(unique_srcs)
-
-        for src_i, src in enumerate(unique_srcs):
-            _check_cancel()
-
-            # Preserve the source channel layout up to stereo.  Anything wider
-            # (5.1, 7.1, etc.) is folded to stereo so Pro Tools doesn't choke.
-            # Mono sources stay mono — no upmix.
-            src_chans = min(get_audio_channels(src), 2)
-
-            # Deterministic WAV name: SHA-1 of absolute source path + channel
-            # count + sample rate.  Including conversion parameters means a
-            # change (e.g. mono→stereo on rebuild) forces a fresh conversion
-            # rather than silently reusing the wrong file.
-            src_hash = hashlib.sha1(
-                "{}|{}|{}".format(
-                    os.path.abspath(src), src_chans, sr
-                ).encode()
-            ).hexdigest()[:32].upper()
-            wav_name = src_hash + ".wav"
-            wav_path = os.path.join(audio_dir, wav_name)
-
-            if os.path.isfile(wav_path):
-                _prog("File {} of {}  —  {}  [skipping — already converted]".format(
-                    src_i + 1, n_srcs, os.path.basename(src)))
-            else:
-                ch_label = "stereo" if src_chans == 2 else "mono"
-                _prog("Converting file {} of {}  —  {}  ({})".format(
-                    src_i + 1, n_srcs, os.path.basename(src), ch_label))
-                cmd = ff + [
-                    "-y", "-i", src,
-                    "-vn",                      # audio only
-                    "-ac", str(src_chans),      # preserve mono/stereo; fold >2ch
-                    "-ar", str(sr),             # resample to session rate
-                    "-c:a", "pcm_s24le",        # 24-bit PCM
-                    wav_path,
-                ]
-                # A source that will not convert stops the export.  It used
-                # to be linked as it was instead -- a video, an m4a -- which
-                # Pro Tools refuses on import, long after anything here could
-                # say why.
-                try:
-                    r = _run(cmd, capture_output=True, timeout=600)
-                    why = "" if r.returncode == 0 else (
-                        (r.stderr or b"").decode(errors="replace").strip()
-                        .splitlines() or ["ffmpeg failed"])[-1]
-                except BuildCancelled:
-                    raise
-                except Exception as exc:
-                    why = str(exc).splitlines()[0] if str(exc) else repr(exc)
-                if why:
-                    try:
-                        os.remove(wav_path)      # a part-written file
-                    except OSError:
-                        pass
-                    if has_audio_track(src) is False:
-                        why = "it has no audio track"
-                    raise RuntimeError(
-                        "Couldn't make audio for the AAF from {}: {}".format(
-                            os.path.basename(src), why))
-
-            # ── SourceMob (physical file) ─────────────────────────────────────
-            src_mob = f.create.SourceMob()
-            f.content.mobs.append(src_mob)
-            src_mob.name = basename(src)   # human-readable name shown in Pro Tools
-
-            n_chan      = src_chans
-            file_dur_s  = get_media_duration(wav_path) or 7200.0
-            file_dur_sa = s2sa(file_dur_s)
-            bits        = 24
-            blk         = n_chan * (bits // 8)
-
-            # SourceMob slot: null SourceClip (end-of-chain) — matches Premiere
-            src_slot         = src_mob.create_timeline_slot(sample_rate)
-            src_slot.name    = "A1"
-            sc               = f.create.SourceClip(media_kind="sound",
-                                                   length=file_dur_sa)
-            src_slot.segment = sc
-
-            # WAVEDescriptor with embedded RIFF header — what Pro Tools expects
-            desc = f.create.WAVEDescriptor()
-            desc["Summary"].value    = _wave_summary(n_chan, sr, bits)
-            desc["SampleRate"].value = sample_rate
-            desc.length              = file_dur_sa
-            try:
-                desc["ContainerFormat"].value = f.dictionary.lookup_containerdef(
-                    "ContainerDef_AAFKLV")
-            except Exception:
-                pass
-            src_mob.descriptor = desc
-
-            # NetworkLocator — percent-encoded URI matching Premiere's format
-            # NOTE: desc.locator returns a new throwaway list each access;
-            # desc["Locator"].append() is the only API that actually persists.
-            loc = f.create.NetworkLocator()
-            loc["URLString"].value = _file_uri(wav_path)
-            src_mob.descriptor["Locator"].append(loc)
-
-            # ── MasterMob (clip mob) ──────────────────────────────────────────
-            master      = f.create.MasterMob(basename(src))  # original filename = clip name in PT
-            master_slot = master.create_timeline_slot(sample_rate)
-            master_slot.segment = src_mob.create_source_clip(
-                slot_id=src_slot.slot_id, media_kind="sound")
-            f.content.mobs.append(master)
-            file_mobs[src] = (master, master_slot)
-            file_lens[src] = file_dur_sa
-
-        _prog("Writing AAF timeline ({} clips)…".format(len(slots)))
-
-        dissolve = _aaf_dissolve_maker(f) \
-            if any(a or b for a, b in slot_fades) else None
-
-        by_track, fades_by_track = {}, {}
-        for sl, fd in zip(slots, slot_fades):
-            by_track.setdefault(sl[4], []).append(sl)
-            fades_by_track.setdefault(sl[4], []).append(fd)
-
-        for track_name, clips in by_track.items():
-            seq = track_seqs[track_name]
-            joins = join_fades(
-                [(c[1], c[2], c[3]) for c in clips], fades_by_track[track_name],
-                lambda i, clips=clips: file_lens.get(clips[i][0], 0)
-                - (clips[i][3] + clips[i][2]))
-
-            prev_end = 0
-            for i, (filepath, start_sa, dur_sa, src_in_sa, _tn) in enumerate(clips):
-                master, master_slot = file_mobs[filepath]
-                head, tail = joins[i], joins[i + 1]
-                lead = head[1] if head[0] == "x" else 0
-                trail = tail[2] if tail[0] == "x" else 0
-                if head[0] == "f":
-                    # Silence up to the clip.  A fade overlaps what it
-                    # fades from or to, so the filler is longer by each.
-                    fill = (start_sa - prev_end) + head[1] + head[2]
-                    if fill > 0:
-                        seq.components.append(
-                            f.create.Filler(media_kind="sound", length=fill))
-                    if head[2]:
-                        seq.components.append(dissolve(head[2], 0))
-                clip = master.create_source_clip(
-                    slot_id=master_slot.slot_id,
-                    length=dur_sa + lead + trail, start=src_in_sa - lead)
-                seq.components.append(clip)
-                if tail[0] == "x":
-                    # From `pre` before the cut to `post` after it: the
-                    # cut point is `pre` into the transition.
-                    seq.components.append(dissolve(tail[1] + tail[2], tail[1]))
-                elif tail[1]:
-                    seq.components.append(dissolve(tail[1], tail[1]))
-                    if i == len(clips) - 1:
-                        seq.components.append(
-                            f.create.Filler(media_kind="sound", length=tail[1]))
-                prev_end = start_sa + dur_sa
-            track_lengths[track_name] = prev_end
-
-        # ── Marker clips ──────────────────────────────────────────────────────
-        # DescriptiveMarker/EventMobSlot objects are not surfaced by Pro Tools
-        # on AAF import.  Instead each marker track holds one named clip of
-        # the silent marker WAV per mark; Pro Tools shows the clip names
-        # inline on the track.  A clip runs two seconds, or up to the next
-        # mark on its track if that comes sooner -- a track holds one clip
-        # at a time, and an overlap would push every later mark out of place.
-        if marker_seqs:
-            # SourceMob for the silent marker WAV
-            mk_src = f.create.SourceMob()
-            mk_src.name = "_part_markers"
-            f.content.mobs.append(mk_src)
-            mk_src_slot      = mk_src.create_timeline_slot(sample_rate)
-            mk_src_slot.name = "A1"
-            mk_src_slot.segment = f.create.SourceClip(media_kind="sound",
-                                                       length=marker_dur_sa)
-            mk_desc = f.create.WAVEDescriptor()
-            mk_desc["Summary"].value    = _wave_summary(1, sr, 24)
-            mk_desc["SampleRate"].value = sample_rate
-            mk_desc.length              = marker_dur_sa
-            try:
-                mk_desc["ContainerFormat"].value = f.dictionary.lookup_containerdef(
-                    "ContainerDef_AAFKLV")
-            except Exception:
-                pass
-            mk_src.descriptor = mk_desc
-            mk_loc = f.create.NetworkLocator()
-            mk_loc["URLString"].value = _file_uri(marker_wav_path)
-            mk_src.descriptor["Locator"].append(mk_loc)
-
-            for mt_seq, mt_points in marker_seqs:
-                mt_cur = 0
-                for n, (pos_sa, label) in enumerate(mt_points):
-                    pos_sa = max(pos_sa, mt_cur)   # two on one sample: next one waits
-                    nxt = mt_points[n + 1][0] if n + 1 < len(mt_points) else None
-                    dur_sa = marker_dur_sa if nxt is None else                         max(1, min(marker_dur_sa, nxt - pos_sa))
-                    # MasterMob whose name becomes the clip label in Pro Tools
-                    mk_master      = f.create.MasterMob(label)
-                    mk_master_slot = mk_master.create_timeline_slot(sample_rate)
-                    mk_master_slot.name    = "A1"
-                    mk_master_slot.segment = mk_src.create_source_clip(
-                        slot_id=mk_src_slot.slot_id, media_kind="sound")
-                    f.content.mobs.append(mk_master)
-                    if pos_sa > mt_cur:
-                        mt_seq.components.append(
-                            f.create.Filler(media_kind="sound",
-                                            length=pos_sa - mt_cur))
-                    clip = mk_master.create_source_clip(
-                        slot_id=mk_master_slot.slot_id, length=dur_sa, start=0)
-                    mt_seq.components.append(clip)
-                    mt_cur = pos_sa + dur_sa
+    _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
+               out_path, _prog, _check_cancel)
 
     return out_path, skipped
 

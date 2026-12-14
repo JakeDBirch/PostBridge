@@ -98,6 +98,7 @@ The **STAGES** card opens each workflow already linked:
 - **Pull Quotes** opens the episode's interview sessions, with **← EPISODE** to return. **+ FROM EPISODE SOURCE** lists the recordings the episode knows that have no session yet, each with a suggested token, so a session is one click rather than a file dialog. Saving a session puts it in the episode file and registers its token and recordings as a source (or updates the source that already owns those recordings).
 - **Script → Session** asks for the script the first time, then opens Step 2 with every source's recordings and cameras in the pool, assigned to the source's token where the script uses it. Narrator recordings — sources with no token and no transcript — open assigned to `VO: <part>` when the script narrates a single part, and to whichever part they were given last time once that has been saved. Saving writes the pool's assignments back: a camera assigned to a token joins that token's source, a recording assigned to a token gives its source the token, and a `VO:` assignment is remembered on the source as its narrated part. The whole reconcile is saved in the episode file and reopens from there next time.
 - **AAF → XML** asks for the AAF the first time, then opens Step 2 with the video pool, the per-source camera assignments and slot counts, each source's reference audio and the stereo mix already in place — only SYNC remains. Saving writes the setup into the episode file, and each source's cameras, sync (offset, state, lock, drift) and track row with the source. A later AAF export of the same session — a re-cut, or a fresh file on another machine — opens with those syncs in place, as long as the same camera and recording are still in play.
+- **Premiere → AAF** reads the episode's Premiere project (the newest under the folder the first time, remembered after) and sends a sequence's audio back to Pro Tools. See *Workflow 5*.
 
 ### One file
 
@@ -359,6 +360,27 @@ Click **Build XML** once all sources are synced. PostBridge generates an XMEML f
 - **Custom track map** — a row per camera (each source × each slot) with a track picker. The default sends slot 1 of every source to Video 1, slot 2 to Video 2, and so on, so the same rig shot over several sessions collapses to one stack: a narrator recorded over two days on three cameras goes from 6 video and 8 audio tracks to 3 and 4 with no setup. Cameras on the same video track share its clip-audio and camera-audio tracks. Saved with the setup.
 
 Each source is declared with its own audio channel count, probed from the file. This matters when the media imports offline — a project opened on a different drive, or media moved after the build. Premiere creates offline clips with whatever layout the XML claims, and refuses to relink a file whose real layout differs ("the selected file cannot be linked because it has 1 audio channel(s) and the clip was created with 2"). Mono sources — isolated participant tracks, Riverside `raw-audio` exports — are the usual casualties. If a file cannot be probed at build time, the count is left out rather than guessed, and Premiere reads it off the media.
+
+---
+
+## Workflow 5: Premiere → AAF
+
+The way back: a sequence cut in Premiere, as an AAF Pro Tools opens. PostBridge reads the `.prproj` itself — nothing is exported from Premiere first, and the project is never written.
+
+Choose the project (from an episode, its newest one is read for you) and the sequence; the one with the most audio clips is picked, so a project's template sequences stay out of the way. The screen then says what will go across before anything is built. **BUILD AAF…** writes the AAF with its audio beside it in `<name> Audio Files`, the same way Script → Session does. An export never replaces an AAF: a second one is `name v2.aaf`.
+
+Every audio clip goes across where it sits, on its own track. With an episode open, the pool says what each file is, and:
+
+- **The episode's mix is left out.** It is what Pro Tools made.
+- **Camera sound is left out where its recording plays.** A camera clip with its source's recording under at least half of it on another track is not sent: the recording is the sound to mix.
+- **Camera sound with no recording under it becomes the recording**, at the offset the camera and the recording keep everywhere else in the sequence — once, however many cameras play there. A camera that nothing in the sequence lines up with stays camera sound, and the screen says so.
+- **A track that plays one token's recordings is named for the token** (`VO` for narration).
+
+One channel of a stereo file on a track is sent as that channel alone. A project that names another machine's drive finds its files through the pool, by name.
+
+Not carried, and listed on the screen when the sequence has them: fades and dissolves, clip gain and keyframes, speed changes (the clip plays at normal speed from its in point), nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
+
+`python premiere_reader.py project.prproj` prints what the reader sees: each sequence, its tracks, and the files on them.
 
 ---
 
