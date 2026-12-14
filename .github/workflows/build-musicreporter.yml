@@ -3,7 +3,7 @@ name: Build MusicReporter — Windows + macOS
 # Manual trigger only — Actions tab → "Build MusicReporter — Windows +
 # macOS" → Run workflow.  One run makes every installer of the small
 # standalone app (music_reporter.py: the APM music report from a Pro Tools
-# session):
+# session or a Premiere project):
 #   MusicReporter-windows-installer     MusicReporter-Setup.exe
 #   MusicReporter-mac-arm64-dmg-…       Apple Silicon (M-series) Macs
 #   MusicReporter-mac-intel-dmg-…       Intel Macs

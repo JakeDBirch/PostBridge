@@ -95,11 +95,17 @@ if _sys.platform == "darwin":
             "CFBundleVersion": os.environ.get("PB_BUILD_VERSION", "local"),
             "CFBundleName":               "MusicReporter",
             "LSMinimumSystemVersion":     "11.0",
-            # A session can be dropped on the Dock icon or opened with the
-            # app.  "Alternate": Pro Tools stays the one that opens a .ptx.
+            # A session or project can be dropped on the Dock icon or
+            # opened with the app.  "Alternate": Pro Tools and Premiere
+            # stay the ones that open their own files.
             "CFBundleDocumentTypes": [{
                 "CFBundleTypeName":       "Pro Tools Session",
                 "CFBundleTypeExtensions": ["ptx"],
+                "CFBundleTypeRole":       "Viewer",
+                "LSHandlerRank":          "Alternate",
+            }, {
+                "CFBundleTypeName":       "Premiere Pro Project",
+                "CFBundleTypeExtensions": ["prproj"],
                 "CFBundleTypeRole":       "Viewer",
                 "LSHandlerRank":          "Alternate",
             }],

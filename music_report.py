@@ -1,32 +1,44 @@
-"""The APM music report for an episode, read from its Pro Tools session.
+"""The APM music report for an episode, read from its Pro Tools session or
+its Premiere project.
 
 APM's reporting sheet takes one row per library track used:
 
     Production Title | Production Type | Length of Production | Track I.D. | Production Date
 
 The Track I.D. is the track's file name without its extension
-(KPM_KPM_2160_00401_Drum_n_Grass__a__APM).  This reads the session, finds
-every clip ON A TRACK whose name or file carries an APM catalogue code,
-and folds stems and split clips into one row per track:
+(KPM_KPM_2160_00401_Drum_n_Grass__a__APM).  This reads the session (.ptx)
+or the project (.prproj), finds every clip ON A TRACK whose name or file
+carries an APM catalogue code, and folds stems and split clips into one
+row per track:
 
-    read(ptx_path) -> Report
+    read(path, sequence=None) -> Report
         .cues           one Cue per APM track, in order of first use
         .others         names on the music tracks that are not APM's
         .muted          Track I.D.s left out because every clip is muted
         .length         the programme's length in seconds
         .length_from    where that came from: a mix file's name, or ""
-                        when it is the span of the session's clips
-        .title, .date   guesses from the session's name, to be corrected
+                        when it is the span of the clips (always, for a
+                        Premiere sequence)
+        .title, .date   guesses from the file's name, to be corrected
+        .kind           "Pro Tools" | "Premiere"
+        .sequence       Premiere: the sequence read
+        .sequences      Premiere: every sequence with sound, to choose from
     rows(report, title, kind, length, date) -> the sheet's rows
     as_tsv(rows)        the rows as text that pastes into the sheet's cells
     write_csv(path, rows)
 
-Only what is heard counts: a clip on the playlist a track is playing, and
-not muted.  A track auditioned and left in the clip list, a muted clip and
-a clip on an alternate playlist are not reported.  A track's own mute
-button is not read, so music on a muted track is reported as used.
+Only what is heard counts: a clip on a track, and not muted.  Music
+auditioned and left in the clip list or the bin is not reported.
 
-    python music_report.py session.ptx        prints the report
+Pro Tools: a clip on an alternate playlist is not reported.  A track's own
+mute button is not read, so music on a muted track is reported as used.
+
+Premiere: a clip switched off and a clip on a muted track are not
+reported.  The sequence read is the one with the most sound unless another
+is asked for.  Music inside a nested sequence is found where the nest
+plays.  A track's solo is not read.
+
+    python music_report.py session.ptx | project.prproj [sequence]
 """
 
 import csv
@@ -36,11 +48,22 @@ import re
 import struct
 import sys
 
+import premiere_reader
 import ptx_reader
 
-__all__ = ["Cue", "Report", "track_id", "read", "rows", "as_tsv",
-           "write_csv", "find_session", "find_mix", "fmt_length",
-           "DEFAULT_KIND", "HEADER"]
+__all__ = ["Cue", "Report", "ReadError", "track_id", "read", "rows",
+           "as_tsv", "write_csv", "find_session", "find_mix", "fmt_length",
+           "DEFAULT_KIND", "HEADER", "FILE_TYPES"]
+
+# What a report can be read from, as a file dialog lists them.
+FILE_TYPES = [("Pro Tools session or Premiere project", "*.ptx *.prproj"),
+              ("Pro Tools session", "*.ptx"),
+              ("Premiere project", "*.prproj")]
+
+
+class ReadError(Exception):
+    """The session or project couldn't be read; the message says why."""
+
 
 HEADER = ("Production Title", "Production Type", "Length of Production",
           "Track I.D.", "Production Date")
@@ -80,7 +103,8 @@ class Cue(object):
 
 class Report(object):
     __slots__ = ("session", "cues", "others", "muted", "length",
-                 "length_from", "title", "date")
+                 "length_from", "title", "date", "kind", "sequence",
+                 "sequences")
 
     def __init__(self, session):
         self.session = session
@@ -91,6 +115,9 @@ class Report(object):
         self.length_from = ""
         self.title = ""
         self.date = ""
+        self.kind = "Pro Tools"
+        self.sequence = ""          # Premiere: the sequence read
+        self.sequences = []         # Premiere: those with sound
 
 
 # ── Names ──────────────────────────────────────────────────────────────────
@@ -168,24 +195,30 @@ def today():
 
 # ── Which files ────────────────────────────────────────────────────────────
 def find_session(folder):
-    """The session to report under a folder: the .ptx saved last, its
-    Session File Backups left out.  None if there is none."""
+    """What to report under a folder: the Pro Tools session or Premiere
+    project saved last, with backups, auto-saves and templates left out.
+    None if there is neither."""
     best = None
     for root, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs
                    if d.lower() != "session file backups"
+                   and "auto-save" not in d.lower()
                    and not d.startswith(".")]
         if root[len(folder):].count(os.sep) >= 5:
             dirs[:] = []
         for fn in files:
-            if fn.lower().endswith(".ptx") and not fn.startswith("."):
-                p = os.path.join(root, fn)
-                try:
-                    mt = os.path.getmtime(p)
-                except OSError:
-                    continue
-                if best is None or mt > best[0]:
-                    best = (mt, p)
+            low = fn.lower()
+            if fn.startswith(".") or not low.endswith((".ptx", ".prproj")):
+                continue
+            if low.endswith(".prproj") and "template" in low:
+                continue
+            p = os.path.join(root, fn)
+            try:
+                mt = os.path.getmtime(p)
+            except OSError:
+                continue
+            if best is None or mt > best[0]:
+                best = (mt, p)
     return best[1] if best else None
 
 
@@ -385,39 +418,110 @@ def _media_length(path):
 
 
 # ── The report ─────────────────────────────────────────────────────────────
-def read(ptx_path, mix=True):
-    """The Report for the session at ptx_path.  With `mix`, the programme's
-    length is the episode's newest mix when one is found.  Raises
-    ptx_reader.PtxError if the session can't be read."""
-    session = ptx_reader.read_session(ptx_path)
+def _pro_tools_items(path):
+    """(items, None, [], None) for a Pro Tools session.  An item is one clip on
+    a track: (track, clip name, file name, start s, end s, muted)."""
+    try:
+        session = ptx_reader.read_session(path)
+    except ptx_reader.PtxError as exc:
+        raise ReadError(str(exc))
     sr = float(session.sample_rate)
-    rep = Report(ptx_path)
+    items = []
+    for t, p in session.placements():
+        c = p.clip
+        if not c.length or ".grp" in c.name:
+            continue
+        items.append((t.name, c.name, c.file_name, p.start / sr,
+                      (p.start + c.length) / sr, p.muted))
+    return items, None, [], None
+
+
+def _nest_items(project, seq, track, lo, hi, shift, muted, depth, out):
+    """Add to `out` the clips of `seq` that sound between lo and hi of its
+    own time, moved by `shift` ticks onto the sequence being reported and
+    filed under `track` (the outer track the nest sits on)."""
+    for t in seq.audio_tracks:
+        for c in t.clips:
+            a, b = max(c.start, lo), min(c.end, hi)
+            if b <= a:
+                continue
+            off = muted or t.muted or c.muted
+            inner = project.sequence(c.nested) if c.nested else None
+            if inner is not None and inner is not seq and depth < 6:
+                # The nest's own time runs from the clip's in point.
+                into = c.src_in - c.start
+                _nest_items(project, inner, track or t.name, a + into,
+                            b + into, shift - into, off, depth + 1, out)
+                continue
+            out.append((track or t.name, c.name,
+                        os.path.basename((c.path or "").replace("\\", "/")),
+                        (a + shift) / float(premiere_reader.TICKS),
+                        (b + shift) / float(premiere_reader.TICKS), off))
+
+
+def _premiere_items(path, sequence=None):
+    """(items, the sequence read, every sequence with sound, the
+    sequence's length in seconds) for a Premiere project.  The length is
+    from the first clip to the last of the picture and the sound that
+    plays: the sequence is the programme, where a Pro Tools session often
+    runs past it."""
+    try:
+        project = premiere_reader.read_project(path)
+    except premiere_reader.PrprojError as exc:
+        raise ReadError(str(exc))
+    names = [q.name for q in sorted(
+        (q for q in project.sequences if q.audio_clips()),
+        key=lambda q: (-len(q.audio_clips()), q.name.lower()))]
+    seq = project.sequence(sequence) if sequence else None
+    if seq is None:
+        seq = project.main()
+    if seq is None:
+        raise ReadError("No sequence in {} has any sound on it.".format(
+            os.path.basename(path)))
+    items = []
+    _nest_items(project, seq, None, 0, seq.end, 0, False, 0, items)
+    ticks = float(premiere_reader.TICKS)
+    spans = [(a, b) for _t, _n, _f, a, b, off in items if not off]
+    spans += [(c.start / ticks, c.end / ticks)
+              for t in seq.video_tracks for c in t.clips if not c.muted]
+    length = (max(b for _a, b in spans) - min(a for a, _b in spans)
+              if spans else 0.0)
+    return items, seq.name, list(dict.fromkeys(names)), length
+
+
+def read(path, mix=True, sequence=None):
+    """The Report for the Pro Tools session or Premiere project at path.
+    `sequence` names the Premiere sequence to read: the one with the most
+    sound when left out.  With `mix`, a Pro Tools session's length is the
+    episode's newest mix when one is found; a Premiere sequence's length
+    is its own.  Raises ReadError if the file can't be read."""
+    rep = Report(path)
+    if path.lower().endswith(".prproj"):
+        rep.kind = "Premiere"
+        items, rep.sequence, rep.sequences, whole = _premiere_items(
+            path, sequence)
+    else:
+        items, _seq, _all, whole = _pro_tools_items(path)
     by = {}
     spans = {}
     music_tracks = set()
     lo, hi = None, 0.0
     placed = []
     muted = {}
-    for t, p in session.placements():
-        c = p.clip
-        if not c.length or ".grp" in c.name:
-            continue
-        if p.muted:
-            # A muted clip isn't heard: it is not reported and doesn't
-            # stretch the programme.
-            hit = track_id(c.name) or track_id(c.file_name)
-            if hit:
-                muted.setdefault(hit[0], hit[1])
-            continue
-        a = p.start / sr
-        b = a + c.length / sr
-        lo = a if lo is None else min(lo, a)
-        hi = max(hi, b)
+    for tname, name, file_name, a, b, off in items:
         # The clip's name says its source even when Pro Tools converted
         # the file under a name of its own; a renamed clip still plays a
         # library file.
-        hit = track_id(c.name) or track_id(c.file_name)
-        placed.append((t.name, c, hit))
+        hit = track_id(name) or track_id(file_name)
+        if off:
+            # A muted clip isn't heard: it is not reported and doesn't
+            # stretch the programme.
+            if hit:
+                muted.setdefault(hit[0], hit[1])
+            continue
+        lo = a if lo is None else min(lo, a)
+        hi = max(hi, b)
+        placed.append((tname, name, hit))
         if not hit:
             continue
         code, tid = hit
@@ -428,30 +532,32 @@ def read(ptx_path, mix=True):
             rep.cues.append(cue)
         cue.first = min(cue.first, a)
         cue.pieces += 1
-        if t.name not in cue.tracks:
-            cue.tracks.append(t.name)
+        if tname not in cue.tracks:
+            cue.tracks.append(tname)
         spans.setdefault(code, []).append((a, b))
-        music_tracks.add(t.name)
+        music_tracks.add(tname)
     for cue in rep.cues:
         cue.used = _union(spans[cue.code])
     rep.cues.sort(key=lambda q: q.first)
     rep.muted = [tid for code, tid in muted.items() if code not in by]
     seen = set()
-    for tname, c, hit in placed:
+    for tname, name, hit in placed:
         if hit or tname not in music_tracks:
             continue
-        n = _plain(c.name)
+        n = _plain(name)
         if n and n.lower() not in seen:
             seen.add(n.lower())
             rep.others.append(n)
     rep.length = (hi - lo) if lo is not None else 0.0
-    if mix:
-        path = find_mix(ptx_path)
-        secs = _media_length(path) if path else 0.0
+    if whole is not None:
+        rep.length = whole
+    elif mix:
+        found = find_mix(path)
+        secs = _media_length(found) if found else 0.0
         if secs > 0:
-            rep.length, rep.length_from = secs, os.path.basename(path)
-    rep.title = _name_title(ptx_path)
-    rep.date = _name_date(ptx_path) or today()
+            rep.length, rep.length_from = secs, os.path.basename(found)
+    rep.title = _name_title(path)
+    rep.date = _name_date(path) or today()
     return rep
 
 
@@ -482,11 +588,13 @@ if __name__ == "__main__":
     _p = sys.argv[1]
     if os.path.isdir(_p):
         _p = find_session(_p)
-    _r = read(_p)
-    print("session:", _p)
+    _r = read(_p, sequence=sys.argv[2] if len(sys.argv) > 2 else None)
+    print("{}: {}".format(_r.kind, _p))
+    if _r.sequence:
+        print("sequence: {}   (of: {})".format(
+            _r.sequence, ", ".join(_r.sequences)))
     print("length: {} ({})".format(
-        fmt_length(_r.length),
-        _r.length_from or "first clip to last in the session"))
+        fmt_length(_r.length), _r.length_from or "first clip to last"))
     for _c in _r.cues:
         print("  {:>8}  used {:>8}  {}".format(
             fmt_length(_c.first), fmt_length(_c.used), _c.track_id))

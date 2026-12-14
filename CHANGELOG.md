@@ -4,6 +4,14 @@
 
 ## December 14, 2026
 
+### Music Report: Premiere projects too
+- **The Music Report reads a Premiere project (.prproj) as well as a Pro Tools session**, in PostBridge and in MusicReporter. CHOOSE SESSION OR PROJECT takes either; with an episode open, whichever of the two was saved last is read.
+- **The sequence with the most sound is read first.** When a project has more than one sequence with sound, a SEQUENCE menu names the one read and lets another be chosen; the title and date you typed stay.
+- **Only what is heard is reported:** a clip switched off on the timeline and a clip on a muted track are left out and named under the rows. Music inside a nested sequence is found, for the part of the nest the cut plays.
+- **The length is the sequence's own**, from its first clip to its last, picture included. No mix file is looked for.
+- Not read: a track's solo, and a nest played at another speed is timed as if it weren't.
+- MusicReporter's window now grows with the screen's scaling. On a screen set above 100% the last fields were pushed off its right edge.
+
 ### MusicReporter: the Music Report as an app of its own
 - **MusicReporter** is the Music Report screen and nothing else, for anyone who cuts with APM music and has no use for the rest of PostBridge: choose a Pro Tools session, get the rows for APM's reporting sheet, copy them or save a CSV. It has its own installers for Windows, Apple Silicon Macs and Intel Macs (Actions → "Build MusicReporter — Windows + macOS"), about 30 MB against PostBridge's gigabyte, and its own icon: the mark in black on orange.
 - It is the same reading as PostBridge's Music Report, from the same code, so a fix to one is a fix to both.

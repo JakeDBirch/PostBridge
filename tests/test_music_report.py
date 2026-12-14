@@ -273,4 +273,146 @@ def test_musicreporter_is_the_screen_on_its_own(tmp_path, monkeypatch):
     # The built app's own check, as the installer builds run it.
     report = tmp_path / "selftest.txt"
     assert music_reporter.run_self_test(str(report)) == 0
-    assert report.read_text(encoding="utf-8").count("PASS") == 3
+    assert report.read_text(encoding="utf-8").count("PASS") == 4
+
+
+# ── Premiere ───────────────────────────────────────────────────────────────
+GRAVE = "AURA_AURA_0016_00201_Grave_Robbers"
+
+
+def _premiere(tmp_path, name="261215_GF_14_JesseJames.prproj"):
+    """A project with a selects sequence, a nested music bed and the cut:
+    A1 narration, A2 and A3 music, A4 muted, A5 the nest."""
+    from test_premiere_aaf import _Project
+    m = "/Volumes/Media/Music/"
+    p = _Project()
+    p.sequence("Selects", audio=[[
+        dict(start=0, end=5, src_in=0, path=m + "LEM_LEM_0309_01501_Runaway_Stagecoach_APM.wav")]])
+    # The nest: a cue from 0 to 100 of its own time, and one past the part
+    # of it the cut plays.
+    bed = p.sequence("Music bed", audio=[[
+        dict(start=0, end=100, src_in=0, path=m + "KPM_KPM_2160_00401_Drum_n_Grass__a__APM.wav"),
+        dict(start=200, end=260, src_in=0, path=m + "KOS_KOS_0548_11801_Lazy_Country_APM.wav")]])
+    p.sequence("GF 14 cut", video=[[
+        dict(start=0, end=620, src_in=0, path="/Volumes/Media/CAM 1.mp4")]],
+        audio=[
+            [dict(start=0, end=600, src_in=0, path="/Volumes/Media/01MIC1.WAV")],
+            [dict(start=200, end=260, src_in=0, path=m + KING + "_STEM_(Keys)_APM.wav"),
+             dict(start=400, end=430, src_in=60, path=m + KING + "_STEM_(Keys)_APM.wav"),
+             dict(start=500, end=502, src_in=0, path=m + "sting.wav")],
+            [dict(start=220, end=280, src_in=0, path=m + KING + "_STEM_(Guitar)_APM.wav"),
+             # Switched off on the timeline.
+             dict(start=300, end=340, src_in=0, path=m + GRAVE + "_APM.mp3", off=True)],
+            # A muted track.
+            [dict(start=350, end=380, src_in=0, path=m + "KOS_KOS_0548_11401_Nostalgic_Country_APM.wav")],
+            # The nest, from 20 s of it, for 60 s, at 100 s of the cut.
+            [dict(start=100, end=160, src_in=20, nested=bed)],
+        ], muted=(3,))
+    return p.save(tmp_path / name)
+
+
+def test_a_premiere_sequence_reports_what_is_heard(tmp_path):
+    rep = music_report.read(_premiere(tmp_path))
+    assert (rep.kind, rep.sequence) == ("Premiere", "GF 14 cut")
+    assert rep.sequences == ["GF 14 cut", "Music bed", "Selects"]
+    assert [c.track_id for c in rep.cues] == [
+        "KPM_KPM_2160_00401_Drum_n_Grass__a__APM", KING + "_APM"]
+    drum, king = rep.cues
+    # Inside the nest the cue runs 0-100; the cut plays 20-80 of the nest
+    # at 100, so it is heard from 100 to 160.  The nest's later cue is not.
+    assert (drum.first, drum.used) == (pytest.approx(100.0),
+                                       pytest.approx(60.0))
+    assert drum.tracks == ["A5"]
+    # Stems fold: 200-280 and 400-430.
+    assert (king.first, king.used, king.tracks) == (
+        pytest.approx(200.0), pytest.approx(110.0), ["A2", "A3"])
+    # A clip switched off and a clip on a muted track are named, not used.
+    assert rep.muted == [GRAVE + "_APM",
+                         "KOS_KOS_0548_11401_Nostalgic_Country_APM"]
+    assert rep.others == ["sting"]
+    # The sequence's own length, picture included; no mix is looked for.
+    assert (rep.length, rep.length_from) == (pytest.approx(620.0), "")
+    assert (rep.title, rep.date) == ("GF 14 JesseJames", "12/15/2026")
+    rws = music_report.rows(rep)
+    assert [r[3] for r in rws] == [c.track_id for c in rep.cues]
+    assert rws[0][2] == "0:10:20"
+
+
+def test_another_premiere_sequence_can_be_asked_for(tmp_path):
+    path = _premiere(tmp_path)
+    rep = music_report.read(path, sequence="Selects")
+    assert rep.sequence == "Selects"
+    assert [c.track_id for c in rep.cues] == [
+        "LEM_LEM_0309_01501_Runaway_Stagecoach_APM"]
+    # A sequence that isn't there: the fullest is read.
+    assert music_report.read(path, sequence="gone").sequence == "GF 14 cut"
+
+
+def test_what_cannot_be_read_says_so(tmp_path):
+    for name in ("x.prproj", "x.ptx"):
+        bad = tmp_path / name
+        bad.write_bytes(b"RIFF" + b"\x00" * 64)
+        with pytest.raises(music_report.ReadError):
+            music_report.read(str(bad))
+    from test_premiere_aaf import _Project
+    p = _Project()
+    p.sequence("TEMPLATE")
+    with pytest.raises(music_report.ReadError, match="sound"):
+        music_report.read(p.save(tmp_path / "empty.prproj"))
+
+
+def test_the_newest_of_a_session_and_a_project_is_found(tmp_path):
+    ep = tmp_path / "261215_GF_14_JesseJames"
+    (ep / "pt").mkdir(parents=True)
+    (ep / "Adobe Premiere Pro Auto-Save").mkdir()
+    ptx = _session(ep / "pt", "GF14.ptx")
+    proj = _premiere(ep, "GF14.prproj")
+    auto = _premiere(ep / "Adobe Premiere Pro Auto-Save", "GF14-1.prproj")
+    tmpl = _premiere(ep, "Template.prproj")
+    for path, when in ((ptx, 1000), (proj, 2000), (auto, 3000), (tmpl, 4000)):
+        os.utime(path, (when, when))
+    assert music_report.find_session(str(ep)) == proj
+    os.utime(ptx, (2500, 2500))
+    assert music_report.find_session(str(ep)) == ptx
+
+
+def test_the_screen_reads_a_project_and_offers_its_sequences(tmp_path,
+                                                             monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    import threading
+    import music_reporter
+    monkeypatch.setattr(music_reporter.MusicReporter, "_prefs_path",
+                        lambda self: str(tmp_path / "prefs.json"))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: self.run())
+    monkeypatch.setattr(music_reporter.MusicReporter, "_ui",
+                        lambda self, cb: cb())
+    try:
+        app = music_reporter.MusicReporter(_premiere(tmp_path))
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        app.withdraw()
+        app.update()
+        assert app._mr_seq.get() == "GF 14 cut"
+        assert "Drum_n_Grass" in app._mr_list.get("1.0", "end")
+        assert "sequence" in app._mr_length_lbl.cget("text")
+        assert app._mr_length.get() == "0:10:20"
+        # Another sequence chosen: its rows, and the typed title stays.
+        app._mr_title.set("Gunfighters Ep. 14")
+        app._mr_read(app._mr_ptx, sequence="Selects")
+        app.update()
+        shown = app._mr_list.get("1.0", "end")
+        assert "Runaway_Stagecoach" in shown and "Drum_n_Grass" not in shown
+        assert app._mr_seq.get() == "Selects"
+        assert app._mr_title.get() == "Gunfighters Ep. 14"
+        # READ AGAIN stays on the sequence chosen.
+        app._mr_again()
+        app.update()
+        assert app._mr_report.sequence == "Selects"
+        # A Pro Tools session next: no sequences to choose from.
+        app._mr_read(_session(tmp_path))
+        app.update()
+        assert not app._mr_seq_row.winfo_children()
+        assert app._mr_title.get() == "GF 14 JesseJames"
+    finally:
+        app.destroy()

@@ -911,9 +911,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
              HAS_AAF),
             ("Music Report",
              "music_report",
-             "Read the episode's Pro Tools session and list every APM "
-             "track on its tracks, stems folded into one, as rows ready "
-             "to paste into APM's reporting sheet.",
+             "Read the episode's Pro Tools session or Premiere project "
+             "and list every APM track on its tracks, stems folded into "
+             "one, as rows ready to paste into APM's reporting sheet.",
              True),
         ]
 

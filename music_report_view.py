@@ -1,5 +1,6 @@
 """The Music Report screen: the APM rows for an episode, read from its
-Pro Tools session, ready to paste into APM's reporting sheet.
+Pro Tools session or Premiere project, ready to paste into APM's reporting
+sheet.
 
 The reading and the rows are music_report.py; this is the screen.
 """
@@ -15,13 +16,13 @@ from config import *
 from config import _SANS
 
 import music_report
-import ptx_reader
 
 
 class MusicReportMixin:
 
     def _music_report(self, ptx=None):
-        """The screen.  With no session given, the open episode's newest
+        """The screen.  `ptx` is a Pro Tools session or a Premiere project.
+        With none given, the open episode's newest
         one is read; with no episode either, the user chooses."""
         self._clear()
         self._mr_report = None
@@ -38,19 +39,24 @@ class MusicReportMixin:
                  font=FBT, bg=BG, fg=TEXT).pack(
                      side="left", padx=0 if alone else 20)
         if alone:
-            tk.Label(hdr, text="APM music report from a Pro Tools session",
+            tk.Label(hdr, text="APM music report from a Pro Tools session "
+                     "or a Premiere project",
                      font=FB, bg=BG, fg=SUB).pack(side="left", padx=14)
 
         # ── The session ────────────────────────────────────────────────
         srow = tk.Frame(self.body, bg=BG)
         srow.pack(fill="x", pady=(10, 0))
-        self._btn(srow, "CHOOSE SESSION…", self._mr_choose,
+        self._btn(srow, "CHOOSE SESSION OR PROJECT…", self._mr_choose,
                   small=True).pack(side="left", padx=(0, 8))
-        self._btn(srow, "READ AGAIN", lambda: self._mr_read(self._mr_ptx),
+        self._btn(srow, "READ AGAIN", self._mr_again,
                   small=True).pack(side="left", padx=(0, 12))
         self._mr_session_lbl = tk.Label(srow, text="", font=FB, bg=BG, fg=SUB,
                                         anchor="w", justify="left")
         self._mr_session_lbl.pack(side="left", fill="x", expand=True)
+        # A Premiere project's sequences, to choose the cut from: filled
+        # in once a project is read, empty for a Pro Tools session.
+        self._mr_seq_row = tk.Frame(self.body, bg=BG)
+        self._mr_seq_row.pack(fill="x")
 
         # ── What the sheet asks of the production ──────────────────────
         card = tk.Frame(self.body, bg=SURF, highlightbackground=BORDER,
@@ -116,13 +122,16 @@ class MusicReportMixin:
         else:
             root = (getattr(self, "_ep", None) or {}).get("root")
             if root and os.path.isdir(root):
-                self._mr_say("Looking for the episode's Pro Tools "
-                             "session…", SUB)
+                self._mr_say("Looking for the episode's Pro Tools session "
+                             "or Premiere project…", SUB)
                 self._mr_read(None, folder=root)
             else:
-                self._mr_say("Choose the episode's Pro Tools session.", SUB)
+                self._mr_say(self._MR_CHOOSE, SUB)
 
     # ── Reading ────────────────────────────────────────────────────────
+    _MR_CHOOSE = ("Choose the episode's Pro Tools session or Premiere "
+                  "project.")
+
     def _mr_say(self, text, colour=None):
         lbl = getattr(self, "_mr_status", None)
         if lbl is not None and lbl.winfo_exists():
@@ -133,19 +142,28 @@ class MusicReportMixin:
             (getattr(self, "_ep", None) or {}).get("root")
             or self._prefs.get("music_report_dir") or None)
         ptx = filedialog.askopenfilename(
-            title="The episode's Pro Tools session",
+            title="The episode's Pro Tools session or Premiere project",
             initialdir=start if start and os.path.isdir(start) else None,
-            filetypes=[("Pro Tools session", "*.ptx")])
+            filetypes=music_report.FILE_TYPES)
         if ptx:
             self._mr_read(os.path.normpath(ptx))
 
-    def _mr_read(self, ptx, folder=None):
-        """Read the session off the UI thread, then show it."""
+    def _mr_again(self):
+        """Read the same file again, and the same sequence of it."""
+        rep = getattr(self, "_mr_report", None)
+        self._mr_read(self._mr_ptx,
+                      sequence=rep.sequence if rep is not None else None)
+
+    def _mr_read(self, ptx, folder=None, sequence=None):
+        """Read the session or project off the UI thread, then show it.
+        `sequence`: the Premiere sequence to read, the fullest if None."""
         if not ptx and not folder:
-            self._mr_say("Choose the episode's Pro Tools session.", SUB)
+            self._mr_say(self._MR_CHOOSE, SUB)
             return
         if ptx:
-            self._mr_say("Reading the Pro Tools session…", SUB)
+            self._mr_say("Reading the Premiere project…"
+                         if ptx.lower().endswith(".prproj") else
+                         "Reading the Pro Tools session…", SUB)
         ticket = self._mr_ticket = object()
 
         def _worker():
@@ -156,12 +174,13 @@ class MusicReportMixin:
                     if not path:
                         self._ui(lambda: self._mr_ticket is ticket and
                                  self._mr_say(
-                                     "No Pro Tools session was found in the "
-                                     "episode's folder. Choose it.", WARN))
+                                     "No Pro Tools session or Premiere "
+                                     "project was found in the episode's "
+                                     "folder. Choose it.", WARN))
                         return
-                rep = music_report.read(path)
-            except ptx_reader.PtxError as exc:
-                msg = "That session couldn't be read: {}".format(exc)
+                rep = music_report.read(path, sequence=sequence)
+            except music_report.ReadError as exc:
+                msg = "That file couldn't be read: {}".format(exc)
                 self._ui(lambda: self._mr_ticket is ticket and
                          self._mr_say(msg, ERR))
                 return
@@ -178,6 +197,10 @@ class MusicReportMixin:
     def _mr_loaded(self, path, rep):
         if not self._mr_list.winfo_exists():
             return
+        # The same file read again, or another of its sequences: what
+        # was typed for the title and date stays.
+        again = (path == self._mr_ptx and self._mr_report is not None
+                 and bool(self._mr_title.get().strip()))
         self._mr_ptx, self._mr_report = path, rep
         self._prefs["music_report_dir"] = os.path.dirname(path)
         self._save_prefs()
@@ -189,24 +212,60 @@ class MusicReportMixin:
             saved = "?"
         self._mr_session_lbl.config(
             text="{}  (saved {})".format(os.path.basename(path), saved))
-        self._mr_title.set(rep.title)
+        self._mr_show_sequences(rep)
+        if not again:
+            self._mr_title.set(rep.title)
+            self._mr_date.set(rep.date)
         self._mr_length.set(music_report.fmt_length(rep.length))
-        self._mr_date.set(rep.date)
-        self._mr_length_lbl.config(
-            text="Length from the mix {}.".format(rep.length_from)
-            if rep.length_from else
-            "No mix was found: the length is from the session's first clip "
-            "to its last. Correct it if the episode runs differently.")
+        where = "sequence" if rep.kind == "Premiere" else "session"
+        if rep.kind == "Premiere":
+            note = ("The length is the sequence's, from its first clip to "
+                    "its last.")
+        elif rep.length_from:
+            note = "Length from the mix {}.".format(rep.length_from)
+        else:
+            note = ("No mix was found: the length is from the session's "
+                    "first clip to its last. Correct it if the episode runs "
+                    "differently.")
+        self._mr_length_lbl.config(text=note)
         self._mr_show_rows()
         if rep.cues:
             self._mr_say(
-                "{} APM track{} on the session's tracks. Check the title "
+                "{} APM track{} on the {}'s tracks. Check the title "
                 "and date, then copy the rows and paste them into the "
                 "sheet.".format(len(rep.cues),
-                                "" if len(rep.cues) == 1 else "s"), SUCCESS)
+                                "" if len(rep.cues) == 1 else "s", where),
+                SUCCESS)
         else:
-            self._mr_say("No clip on this session's tracks carries an APM "
-                         "track number.", WARN)
+            self._mr_say("No clip on this {}'s tracks carries an APM "
+                         "track number.".format(where), WARN)
+
+    def _mr_show_sequences(self, rep):
+        """A Premiere project with more than one sequence: say which was
+        read and let another be chosen."""
+        row = self._mr_seq_row
+        for w in row.winfo_children():
+            w.destroy()
+        # An empty frame keeps the height of what it held: give it none.
+        row.config(height=1)
+        if len(rep.sequences) < 2:
+            return
+        tk.Label(row, text="SEQUENCE", font=("Courier New", 9, "bold"),
+                 bg=BG, fg=SUB).pack(side="left", pady=(10, 0), padx=(0, 10))
+        self._mr_seq = tk.StringVar(value=rep.sequence)
+        pick = tk.OptionMenu(
+            row, self._mr_seq, *rep.sequences,
+            command=lambda name: self._mr_read(self._mr_ptx, sequence=name))
+        pick.config(font=FB, bg=SURF2, fg=TEXT, activebackground=ACCENT,
+                    activeforeground=TEXT, relief="flat", bd=0,
+                    highlightthickness=1, highlightbackground=BORDER,
+                    anchor="w")
+        pick["menu"].config(font=FB, bg=SURF2, fg=TEXT,
+                            activebackground=ACCENT, activeforeground=TEXT)
+        pick.pack(side="left", pady=(10, 0))
+        tk.Label(row, text="the one with the most sound is read first",
+                 font=FB, bg=BG, fg=SUB).pack(side="left", pady=(10, 0),
+                                              padx=(10, 0))
 
     def _mr_show_rows(self):
         rep = getattr(self, "_mr_report", None)
@@ -221,7 +280,7 @@ class MusicReportMixin:
                 music_report.fmt_length(c.first),
                 music_report.fmt_length(c.used), c.track_id))
         if rep.muted:
-            box.insert("end", "\nMuted in the session (not reported):\n",
+            box.insert("end", "\nMuted (not reported):\n",
                        "sub")
             for n in rep.muted:
                 box.insert("end", "    {}\n".format(n), "sub")
@@ -239,7 +298,7 @@ class MusicReportMixin:
     def _mr_rows(self):
         rep = getattr(self, "_mr_report", None)
         if rep is None or not rep.cues:
-            self._mr_say("There are no rows yet: read a session first.", WARN)
+            self._mr_say("There are no rows yet: read a session or project first.", WARN)
             return None
         kind = self._mr_kind.get().strip()
         self._prefs["music_report_kind"] = kind

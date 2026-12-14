@@ -1,17 +1,20 @@
-"""MusicReporter: the APM music report for a Pro Tools session, on its own.
+"""MusicReporter: the APM music report for a Pro Tools session or a
+Premiere project, on its own.
 
-A small app for anyone who cuts with APM music: choose a session (.ptx) and
-it lists every APM track placed on the session's tracks, as rows in the
-columns of APM's reporting sheet, to copy into the sheet or save as a CSV.
+A small app for anyone who cuts with APM music: choose a session (.ptx) or
+a project (.prproj) and it lists every APM track placed on its tracks, as
+rows in the columns of APM's reporting sheet, to copy into the sheet or
+save as a CSV.
 
 It is the Music Report screen of PostBridge and nothing else: the reading
-is music_report.py and ptx_reader.py, the screen is music_report_view.py.
+is music_report.py, ptx_reader.py and premiere_reader.py, the screen is music_report_view.py.
 Nothing here needs ffmpeg, Whisper or the rest of PostBridge.
 
-    python music_reporter.py [session.ptx]
+    python music_reporter.py [session.ptx | project.prproj]
     python music_reporter.py --self-test REPORT.txt     (build check)
 """
 
+import gzip
 import json
 import os
 import queue
@@ -24,6 +27,7 @@ import tkinter as tk
 from config import *
 
 import music_report
+import premiere_reader
 import ptx_reader
 from music_report_view import MusicReportMixin
 
@@ -53,10 +57,15 @@ class MusicReporter(MusicReportMixin, tk.Tk):
                 self.iconphoto(True, self._app_icon)
         except Exception:
             pass
-        self.minsize(900, 560)
-        w, h = 1120, 720
-        x = max(0, (self.winfo_screenwidth() - w) // 2)
-        y = max(0, (self.winfo_screenheight() - h) // 3)
+        # Sizes are for a screen at 100%.  On a scaled one Tk draws the
+        # text larger, so the window grows with it or the last fields
+        # fall off its right edge.
+        k = max(1.0, self.winfo_fpixels("1i") / 96.0)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(int(1180 * k), sw - 80), min(int(740 * k), sh - 120)
+        self.minsize(min(int(1000 * k), w), min(int(560 * k), h))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 3)
         self.geometry("{}x{}+{}+{}".format(w, h, x, y))
         self._load_prefs()
         self._ui_q = queue.Queue()
@@ -141,7 +150,7 @@ class MusicReporter(MusicReportMixin, tk.Tk):
 
     def _opened(self, *paths):
         for p in paths:
-            if str(p).lower().endswith(".ptx"):
+            if str(p).lower().endswith((".ptx", ".prproj")):
                 self._mr_read(os.path.normpath(str(p)))
                 break
 
@@ -207,6 +216,63 @@ def _test_session(path):
     return path
 
 
+def _test_project(path):
+    """Write a small Premiere project: one sequence, an APM cue on A1 and
+    another on A2, whose M button is down."""
+    T = premiere_reader.TICKS
+    objs, tracks = [], []
+    cues = ["KING_KING_0213_00901_A_New_Stagecoach_In_Town_APM.wav",
+            "KOS_KOS_0548_11401_Nostalgic_Country_APM.wav"]
+    for n, name in enumerate(cues):
+        i = 100 + 10 * n
+        objs.append(
+            '<Media ObjectUID="m{n}"><FilePath>/Volumes/Music/{f}</FilePath>'
+            '</Media>'
+            '<AudioMediaSource ObjectID="{a}"><MediaSource>'
+            '<Media ObjectURef="m{n}"/></MediaSource></AudioMediaSource>'
+            '<SecondaryContent ObjectID="{b}"><Content ObjectRef="{a}"/>'
+            '<ChannelIndex>0</ChannelIndex></SecondaryContent>'
+            '<AudioClip ObjectID="{c}"><Clip><Source ObjectRef="{a}"/>'
+            '<InPoint>0</InPoint><OutPoint>{len}</OutPoint></Clip>'
+            '<SecondaryContents><SecondaryContentItem Index="0" '
+            'ObjectRef="{b}"/></SecondaryContents></AudioClip>'
+            '<SubClip ObjectID="{d}"><Clip ObjectRef="{c}"/><Name>{f}</Name>'
+            '</SubClip>'
+            '<AudioClipTrackItem ObjectID="{e}"><ClipTrackItem><TrackItem>'
+            '<Start>{st}</Start><End>{en}</End></TrackItem>'
+            '<SubClip ObjectRef="{d}"/></ClipTrackItem></AudioClipTrackItem>'
+            '<AudioComponentParam ObjectID="{p}"><CurrentValue>{mute}'
+            '</CurrentValue><Name>Mute</Name></AudioComponentParam>'
+            '<AudioFader ObjectID="{q}"><AudioComponent><Component><Params>'
+            '<Param Index="0" ObjectRef="{p}"/></Params></Component>'
+            '</AudioComponent></AudioFader>'
+            '<AudioComponentChain ObjectID="{r}"><ComponentChain><Components>'
+            '<Component Index="0" ObjectRef="{q}"/></Components>'
+            '</ComponentChain></AudioComponentChain>'
+            '<AudioClipTrack ObjectUID="t{n}"><ClipTrack><ClipItems>'
+            '<TrackItems><TrackItem Index="0" ObjectRef="{e}"/></TrackItems>'
+            '</ClipItems></ClipTrack><AudioTrack><ComponentOwner>'
+            '<Components ObjectRef="{r}"/></ComponentOwner></AudioTrack>'
+            '</AudioClipTrack>'.format(
+                n=n, f=name, a=i, b=i + 1, c=i + 2, d=i + 3, e=i + 4,
+                p=i + 5, q=i + 6, r=i + 7, len=60 * T, st=10 * T, en=70 * T,
+                mute="true" if n else "false"))
+        tracks.append('<Track Index="{0}" ObjectURef="t{0}"/>'.format(n))
+    xml = ('<?xml version="1.0" encoding="UTF-8" ?>'
+           '<PremiereData Version="3"><Project ObjectRef="1"/>'
+           '<Project ObjectID="1" Version="45"/>'
+           '<Sequence ObjectUID="s0"><TrackGroups><TrackGroup Index="0">'
+           '<First>x</First><Second ObjectRef="50"/></TrackGroup>'
+           '</TrackGroups><Name>Show 14</Name></Sequence>'
+           '<AudioTrackGroup ObjectID="50"><TrackGroup><Tracks>{}</Tracks>'
+           '<FrameRate>{}</FrameRate></TrackGroup></AudioTrackGroup>{}'
+           '</PremiereData>'.format("".join(tracks), T // 48000,
+                                    "".join(objs)))
+    with gzip.open(path, "wb") as fh:
+        fh.write(xml.encode("utf-8"))
+    return path
+
+
 def run_self_test(report_path):
     """Check the built app end to end: read a session, make the rows, put
     the window up.  Writes what happened to report_path; 0 when all passed."""
@@ -252,7 +318,17 @@ def run_self_test(report_path):
             app.destroy()
         return "the screen shows the rows"
 
+    def _premiere():
+        rep = music_report.read(_test_project(
+            os.path.join(tmp, "261215_Show_14_Test.prproj")))
+        ids = [c.track_id for c in rep.cues]
+        assert ids == ["KING_KING_0213_00901_A_New_Stagecoach_In_Town_APM"], ids
+        assert rep.muted == ["KOS_KOS_0548_11401_Nostalgic_Country_APM"], rep.muted
+        assert (rep.sequence, round(rep.length)) == ("Show 14", 60), rep.length
+        return "1 track, the muted track's left out"
+
     check("read a session", _read)
+    check("read a Premiere project", _premiere)
     if "rep" in state:
         check("rows", _rows)
         check("window", _window)
@@ -267,7 +343,8 @@ def run_self_test(report_path):
 def main(argv):
     if len(argv) > 2 and argv[1] == "--self-test":
         return run_self_test(argv[2])
-    ptx = next((a for a in argv[1:] if a.lower().endswith(".ptx")
+    ptx = next((a for a in argv[1:]
+                if a.lower().endswith((".ptx", ".prproj"))
                 and os.path.isfile(a)), None)
     if sys.platform == "win32":
         try:
