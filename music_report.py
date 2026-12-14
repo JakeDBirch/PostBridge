@@ -21,9 +21,10 @@ and folds stems and split clips into one row per track:
     as_tsv(rows)        the rows as text that pastes into the sheet's cells
     write_csv(path, rows)
 
-Only clips placed on tracks count: a track auditioned and left in the clip
-list is not reported.  The reader does not see mutes, so a muted clip or
-track is reported as used.
+Only what is heard counts: a clip on the playlist a track is playing, and
+not muted.  A track auditioned and left in the clip list, a muted clip and
+a clip on an alternate playlist are not reported.  A track's own mute
+button is not read, so music on a muted track is reported as used.
 
     python music_report.py session.ptx        prints the report
 """
@@ -32,6 +33,7 @@ import csv
 import datetime
 import os
 import re
+import struct
 import sys
 
 import ptx_reader
@@ -254,7 +256,127 @@ def find_mix(ptx_path):
     return best[1] if best else None
 
 
+def _wav_length(path):
+    """Seconds of audio in a WAV file, read from its header: 0.0 if it
+    isn't one or can't be read.  Float and 64-bit (RF64) files included,
+    which the wave module refuses."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+            if head[:4] not in (b"RIFF", b"RF64") or head[8:12] != b"WAVE":
+                return 0.0
+            rate = big = 0
+            while True:
+                hdr = fh.read(8)
+                if len(hdr) < 8:
+                    return 0.0
+                tag, size = hdr[:4], struct.unpack("<I", hdr[4:])[0]
+                if tag == b"ds64":
+                    big = struct.unpack("<Q", fh.read(size)[8:16])[0]
+                elif tag == b"fmt ":
+                    rate = struct.unpack("<I", fh.read(size)[8:12])[0]
+                elif tag == b"data":
+                    if size == 0xffffffff and big:
+                        size = big
+                    return size / float(rate) if rate else 0.0
+                else:
+                    fh.seek(size, 1)
+                if size % 2 and tag != b"data":
+                    fh.seek(1, 1)
+    except (OSError, struct.error):
+        return 0.0
+
+
+_MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000),
+              0: (11025, 12000, 8000)}
+_MP3_KBPS = {  # layer III: MPEG 1, then MPEG 2 and 2.5
+    True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+    False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
+
+
+def _mp3_length(path):
+    """Seconds of audio in an MP3, from its first frame: the frame count a
+    variable-rate file states, else its size at the constant rate.  0.0
+    if it isn't one."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(10)
+            start = 0
+            if head[:3] == b"ID3":          # a tag in front: step over it
+                start = 10 + ((head[6] & 0x7f) << 21 | (head[7] & 0x7f) << 14
+                              | (head[8] & 0x7f) << 7 | (head[9] & 0x7f))
+            fh.seek(start)
+            buf = fh.read(65536)
+    except OSError:
+        return 0.0
+    for i in range(len(buf) - 200):
+        if buf[i] != 0xff or buf[i + 1] & 0xe0 != 0xe0:
+            continue
+        ver, layer = buf[i + 1] >> 3 & 3, buf[i + 1] >> 1 & 3
+        bri, sri = buf[i + 2] >> 4, buf[i + 2] >> 2 & 3
+        if ver == 1 or layer != 1 or bri in (0, 15) or sri == 3:
+            continue
+        rate = _MP3_RATES[ver][sri]
+        kbps = _MP3_KBPS[ver == 3][bri]
+        per_frame = 1152 if ver == 3 else 576
+        mono = buf[i + 3] >> 6 == 3
+        side = (17 if mono else 32) if ver == 3 else (9 if mono else 17)
+        tag = buf[i + 4 + side:i + 8 + side]
+        if tag in (b"Xing", b"Info"):
+            flags = struct.unpack(">I", buf[i + 8 + side:i + 12 + side])[0]
+            if flags & 1:
+                frames = struct.unpack(
+                    ">I", buf[i + 12 + side:i + 16 + side])[0]
+                if frames:
+                    return frames * per_frame / float(rate)
+        return (size - start - i) * 8 / (kbps * 1000.0)
+    return 0.0
+
+
+def _mp4_length(path):
+    """Seconds an MP4 / M4A / MOV runs, from its movie header.  0.0 if it
+    isn't one."""
+    try:
+        with open(path, "rb") as fh:
+            end = os.path.getsize(path)
+            pos = 0
+            while pos + 8 <= end:
+                fh.seek(pos)
+                size, kind = struct.unpack(">I4s", fh.read(8))
+                hdr = 8
+                if size == 1:
+                    size, hdr = struct.unpack(">Q", fh.read(8))[0], 16
+                elif size == 0:
+                    size = end - pos
+                if size < hdr:
+                    return 0.0
+                if kind == b"moov":
+                    end, pos = pos + size, pos + hdr     # look inside it
+                    continue
+                if kind == b"mvhd":
+                    body = fh.read(32)
+                    if body[0] == 1:
+                        scale, dur = struct.unpack(">IQ", body[20:32])
+                    else:
+                        scale, dur = struct.unpack(">II", body[12:20])
+                    return dur / float(scale) if scale else 0.0
+                pos += size
+    except (OSError, struct.error):
+        pass
+    return 0.0
+
+
 def _media_length(path):
+    """Seconds a mix file runs.  WAV, MP3 and MP4-family files are read
+    here; anything else needs PostBridge's ffprobe, which MusicReporter on
+    its own doesn't carry."""
+    ext = os.path.splitext(path)[1].lower()
+    secs = (_mp3_length(path) if ext == ".mp3" else
+            _mp4_length(path) if ext in (".m4a", ".mp4", ".mov") else
+            _wav_length(path))
+    if secs > 0:
+        return secs
     try:
         from engines import get_media_duration
         return float(get_media_duration(path) or 0.0)

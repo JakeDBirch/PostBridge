@@ -29,9 +29,17 @@ class MusicReportMixin:
 
         hdr = tk.Frame(self.body, bg=BG)
         hdr.pack(fill="x", pady=(16, 4))
-        self._btn(hdr, "← Back", self._home, small=True).pack(side="left")
-        tk.Label(hdr, text="Music Report", font=FBT,
-                 bg=BG, fg=TEXT).pack(side="left", padx=20)
+        # MusicReporter, the screen as an app of its own, has nowhere to
+        # go back to and puts its own name up.
+        alone = getattr(self, "_mr_standalone", False)
+        if not alone:
+            self._btn(hdr, "← Back", self._home, small=True).pack(side="left")
+        tk.Label(hdr, text=getattr(self, "_mr_heading", "Music Report"),
+                 font=FBT, bg=BG, fg=TEXT).pack(
+                     side="left", padx=0 if alone else 20)
+        if alone:
+            tk.Label(hdr, text="APM music report from a Pro Tools session",
+                     font=FB, bg=BG, fg=SUB).pack(side="left", padx=14)
 
         # ── The session ────────────────────────────────────────────────
         srow = tk.Frame(self.body, bg=BG)

@@ -2,6 +2,14 @@
 
 ---
 
+## December 14, 2026
+
+### MusicReporter: the Music Report as an app of its own
+- **MusicReporter** is the Music Report screen and nothing else, for anyone who cuts with APM music and has no use for the rest of PostBridge: choose a Pro Tools session, get the rows for APM's reporting sheet, copy them or save a CSV. It has its own installers for Windows and Mac (Actions → "Build MusicReporter — Windows + macOS"), about 30 MB against PostBridge's gigabyte, and its own icon: the mark in black on orange.
+- It is the same reading as PostBridge's Music Report, from the same code, so a fix to one is a fix to both.
+- On a Mac a session can be dropped on its Dock icon.
+- **A mix's length is read without ffmpeg** when the mix is a WAV, MP3, M4A, MP4 or MOV, in PostBridge too. MusicReporter carries no ffmpeg, so a mix in another format falls back to the session's first clip to its last.
+
 ## December 9, 2026
 
 ### Music Report: the APM rows, read from the Pro Tools session

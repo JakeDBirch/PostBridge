@@ -1,0 +1,273 @@
+name: Build MusicReporter — Windows + macOS
+
+# Manual trigger only — Actions tab → "Build MusicReporter — Windows +
+# macOS" → Run workflow.  One run makes both installers of the small
+# standalone app (music_reporter.py: the APM music report from a Pro Tools
+# session):
+#   MusicReporter-windows-installer     MusicReporter-Setup.exe
+#   MusicReporter-mac-arm64-dmg-…       open the .dmg, drag to Applications
+#
+# The app is Python's standard library and Tk only, so nothing is installed
+# but PyInstaller: no requirements.txt, no ffmpeg, no Whisper models.
+#
+# macOS: Apple Silicon only, signed and notarized with the same repository
+# secrets as the PostBridge build (see build-macos-arm.yml for the list).
+# Without them the build is ad-hoc signed and a downloaded copy needs
+# right-click → Open the first time.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+
+      - name: Build with PyInstaller
+        run: pyinstaller MusicReporter.spec --noconfirm
+
+      - name: Self-test the built app
+        # The real app in --self-test mode: writes a small session, reads
+        # it, makes the rows and puts the window up.  Windowed exe: wait
+        # on the process for its exit code.
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "selftest.txt"
+          $p = Start-Process -FilePath "dist\MusicReporter\MusicReporter.exe" `
+                 -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          else { Write-Host "::error::self-test wrote no report" }
+          exit $p.ExitCode
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DAppVersion=1.0.0.${{ github.run_number }}" installer\MusicReporter.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem installer-out | Format-Table Name, Length
+
+      - name: Self-test the installed app
+        # Silent per-user install into a temp folder, then the same
+        # --self-test against the installed copy.
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "mr-install"
+          $setup = Start-Process -FilePath "installer-out\MusicReporter-Setup.exe" `
+                     -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`"" `
+                     -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Write-Host "::error::installer exited $($setup.ExitCode)"; exit $setup.ExitCode }
+          $report = Join-Path $env:RUNNER_TEMP "selftest-installed.txt"
+          $p = Start-Process -FilePath "$dir\MusicReporter.exe" `
+                 -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          else { Write-Host "::error::self-test wrote no report" }
+          exit $p.ExitCode
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicReporter-windows-installer
+          path: installer-out/MusicReporter-Setup.exe
+          compression-level: 0
+          retention-days: 30
+
+  macos:
+    runs-on: macos-15        # Apple Silicon runner
+    env:
+      HAVE_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+      HAVE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build label
+        run: |
+          echo "PB_BUILD_VERSION=${GITHUB_RUN_NUMBER}.$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "Building ${GITHUB_REF_NAME} @ $(git rev-parse --short HEAD)"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+
+      - name: Import Developer ID certificate
+        if: env.HAVE_CERT == 'true'
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/build.keychain-db"
+          kcpw="$(uuidgen)"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" \
+              -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          id="$(security find-identity -v -p codesigning "$kc" \
+                | grep 'Developer ID Application' | head -1 \
+                | sed -E 's/.*"(.*)"/\1/')"
+          if [[ -z "$id" ]]; then
+            echo "::error::No 'Developer ID Application' identity in MACOS_CERT_P12_BASE64."
+            security find-identity -v -p codesigning "$kc"
+            exit 1
+          fi
+          echo "Signing as: $id"
+          echo "PB_CODESIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+
+      - name: Ad-hoc signing (no certificate configured)
+        if: env.HAVE_CERT != 'true'
+        run: |
+          echo "::warning::MACOS_CERT_P12_BASE64 not set — ad-hoc signing. Downloaded copies will need right-click → Open."
+
+      - name: Build and sign with PyInstaller
+        # PyInstaller signs every binary and the bundle; nothing may
+        # re-sign the bundle after this (see build-macos-arm.yml).
+        run: pyinstaller MusicReporter.spec --noconfirm
+
+      - name: Verify signatures
+        run: |
+          if [[ -n "${PB_CODESIGN_IDENTITY:-}" ]]; then
+            macos/verify_signing.sh dist/MusicReporter.app --developer-id
+          else
+            macos/verify_signing.sh dist/MusicReporter.app
+          fi
+
+      - name: Self-test a copy of the built app
+        # On a COPY, so the bundle that ships is never launched; the copy's
+        # seal is then checked, and the build fails if launching the app
+        # wrote anything inside its own bundle.
+        run: |
+          rm -rf "$RUNNER_TEMP/selftest-copy"
+          mkdir -p "$RUNNER_TEMP/selftest-copy"
+          ditto dist/MusicReporter.app "$RUNNER_TEMP/selftest-copy/MusicReporter.app"
+          set +e
+          "$RUNNER_TEMP/selftest-copy/MusicReporter.app/Contents/MacOS/MusicReporter" --self-test "$RUNNER_TEMP/selftest.txt"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/selftest.txt" || true
+          if ! codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/selftest-copy/MusicReporter.app"; then
+            echo "::error::Launching the app wrote inside its own bundle (file named above)."
+            exit 1
+          fi
+          exit $rc
+
+      - name: Zip .app (preserving macOS metadata)
+        run: ditto -c -k --keepParent dist/MusicReporter.app MusicReporter-mac-arm64.zip
+
+      - name: Notarize and staple
+        if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          out="$(xcrun notarytool submit MusicReporter-mac-arm64.zip "${auth[@]}" \
+                 --wait --timeout 2h --output-format json)" || true
+          echo "$out"
+          status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+          subid="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+          if [[ "$status" != "Accepted" ]]; then
+            echo "::error::Notarization status: ${status:-unknown}"
+            [[ -n "$subid" ]] && xcrun notarytool log "$subid" "${auth[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple dist/MusicReporter.app
+          xcrun stapler validate dist/MusicReporter.app
+
+      - name: Notarization skipped
+        if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY != 'true'
+        run: echo "::warning::Signed but NOT notarized — set APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID. Gatekeeper will still warn on downloaded copies."
+
+      - name: Build the installer (.dmg)
+        # The app (already stapled, when notarized) beside a shortcut to
+        # /Applications; the app inside is copied, never re-signed.
+        run: macos/make_dmg.sh dist/MusicReporter.app MusicReporter-mac-arm64.dmg
+
+      - name: Notarize and staple the installer
+        if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          out="$(xcrun notarytool submit MusicReporter-mac-arm64.dmg "${auth[@]}" \
+                 --wait --timeout 2h --output-format json)" || true
+          echo "$out"
+          status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+          subid="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+          if [[ "$status" != "Accepted" ]]; then
+            echo "::error::Installer notarization status: ${status:-unknown}"
+            [[ -n "$subid" ]] && xcrun notarytool log "$subid" "${auth[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple MusicReporter-mac-arm64.dmg
+          xcrun stapler validate MusicReporter-mac-arm64.dmg
+
+      - name: Self-test the installer as a user would use it
+        # Mount the image, check what is on it, drag the app out (a copy)
+        # and run that.  With notarization on, Gatekeeper must accept it
+        # quarantined the way a browser download is.
+        run: |
+          if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
+            spctl --assess --type open --context context:primary-signature --verbose=4 MusicReporter-mac-arm64.dmg
+          fi
+          mnt="$RUNNER_TEMP/dmg-mount"
+          rm -rf "$mnt" "$RUNNER_TEMP/from-dmg"
+          mkdir -p "$mnt" "$RUNNER_TEMP/from-dmg"
+          hdiutil attach MusicReporter-mac-arm64.dmg -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          ls -la "$mnt"
+          [[ "$(readlink "$mnt/Applications")" == "/Applications" ]]
+          codesign --verify --deep --strict "$mnt/MusicReporter.app"
+          ditto "$mnt/MusicReporter.app" "$RUNNER_TEMP/from-dmg/MusicReporter.app"
+          app="$RUNNER_TEMP/from-dmg/MusicReporter.app"
+          codesign --verify --deep --strict "$app"
+          if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
+            xcrun stapler validate "$app"
+            xattr -w -r com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+          fi
+          set +e
+          "$app/Contents/MacOS/MusicReporter" --self-test "$RUNNER_TEMP/selftest-dmg.txt"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/selftest-dmg.txt" || true
+          exit $rc
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicReporter-mac-arm64-dmg-${{ env.PB_BUILD_VERSION }}
+          path: MusicReporter-mac-arm64.dmg
+          retention-days: 30
+          compression-level: 0        # a .dmg is already compressed
+
+      - name: Clean up keychain
+        if: always() && env.HAVE_CERT == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true

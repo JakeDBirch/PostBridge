@@ -210,3 +210,67 @@ def test_an_alternate_playlist_is_not_reported(tmp_path):
     rep = music_report.read(path, mix=False)
     assert [c.track_id for c in rep.cues] == [KING + "_APM"]
     assert rep.length == pytest.approx(60.0, abs=0.01)
+
+
+def test_a_mix_s_length_is_read_without_ffprobe(tmp_path):
+    import struct
+    wav = str(tmp_path / "m.wav")
+    with wave.open(wav, "w") as w:
+        w.setnchannels(2); w.setsampwidth(3); w.setframerate(48000)
+        w.writeframes(bytes(48000 * 6 * 7))
+    assert music_report._wav_length(wav) == pytest.approx(7.0, abs=0.01)
+    # An MP3 at a constant 128 kbps behind an ID3 tag: 16000 bytes a second.
+    mp3 = tmp_path / "m.mp3"
+    frame = b"\xff\xfb\x90\x00" + b"\x00" * 413          # MPEG 1, 44.1k
+    mp3.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x0a" + b"\x00" * 10 +
+                    frame * 400)
+    assert music_report._mp3_length(str(mp3)) == pytest.approx(
+        len(frame) * 400 / 16000.0, abs=0.01)
+    # A variable-rate one says how many frames it holds.
+    vbr = tmp_path / "v.mp3"
+    vbr.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32 + b"Xing" +
+                    struct.pack(">II", 1, 1000) + b"\x00" * 400)
+    assert music_report._mp3_length(str(vbr)) == pytest.approx(
+        1000 * 1152 / 44100.0, abs=0.01)
+    # An MP4's movie header: 90 seconds at a timescale of 600.
+    mvhd = struct.pack(">I4s", 108, b"mvhd") + b"\x00" * 12 + \
+        struct.pack(">II", 600, 54000) + b"\x00" * 80
+    mp4 = tmp_path / "m.m4a"
+    mp4.write_bytes(struct.pack(">I4s", 16, b"ftyp") + b"M4A \x00\x00\x00\x00" +
+                    struct.pack(">I4s", 8 + len(mvhd), b"moov") + mvhd)
+    assert music_report._mp4_length(str(mp4)) == pytest.approx(90.0)
+    for path in (str(mp3), str(vbr), str(mp4), wav):
+        assert music_report._media_length(path) > 0
+    assert music_report._wav_length(str(mp3)) == 0.0
+    assert music_report._mp4_length(wav) == 0.0
+
+
+def test_musicreporter_is_the_screen_on_its_own(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    import threading
+    import music_reporter
+    monkeypatch.setattr(music_reporter.MusicReporter, "_prefs_path",
+                        lambda self: str(tmp_path / "prefs.json"))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: self.run())
+    monkeypatch.setattr(music_reporter.MusicReporter, "_ui",
+                        lambda self, cb: cb())
+    try:
+        app = music_reporter.MusicReporter(_session(tmp_path))
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        app.withdraw()
+        app.update()
+        labels = [w.cget("text") for w in app.body.winfo_children()[0]
+                  .winfo_children() if isinstance(w, tk.Label)]
+        assert labels[0] == "MusicReporter" and "← Back" not in labels
+        assert KING + "_APM" in app._mr_list.get("1.0", "end")
+        rws = app._mr_rows()
+        assert len(rws) == 3 and rws[0][3] == KING + "_APM"
+        assert os.path.isfile(str(tmp_path / "prefs.json"))
+    finally:
+        app.destroy()
+    # The built app's own check, as the installer builds run it.
+    report = tmp_path / "selftest.txt"
+    assert music_reporter.run_self_test(str(report)) == 0
+    assert report.read_text(encoding="utf-8").count("PASS") == 3
