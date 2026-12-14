@@ -15,24 +15,37 @@ one for a clip on a mono track, two for a stereo clip.
 Times are ticks, 254016000000 to the second, which every audio and video
 rate divides exactly.
 
+A clip's level is two things, added here as Clip.gain_db:
+  * the Level of its volume effect -- AudioClipTrackItem > ComponentOwner >
+    AudioComponentChain > the AudioFilterComponent whose FilterMatchName is
+    "Internal Volume ..." > the AudioComponentParam named Level.  Its value
+    runs 0..1 with 1 at +15 dB, so 0 dB is 10^(-15/20) = 0.1778;
+  * its Audio Gain -- <Gain> on the AudioClip, a plain multiplier, left out
+    at 1.
+Level keyframes are not followed: the clip takes the level it starts at
+(Clip.keyframed says it had them).
+
     project = read_project(path)
     seq = project.main()                  # the sequence with the most audio
     for track in seq.audio_tracks:
         for clip in track.clips: ...
 
 Worked out on Premiere 2026 projects (Project Version 45).  Not read:
-audio transitions (counted, as Track.transitions), clip gain and
-keyframes, a clip's or track's mute.
+audio transitions (counted, as Track.transitions), level keyframes, a
+clip's or track's mute.
 
 Read only: the project is never written.
 """
 
 import gzip
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
 
 TICKS = 254016000000          # per second
+LEVEL_TOP_DB = 15.0           # a volume effect's Level of 1.0
+SILENT_DB = -144.0
 
 
 class PrprojError(Exception):
@@ -52,6 +65,8 @@ class Clip(object):
         # mono track, [0, 1] a stereo clip.  Empty for video.
         self.channels = list(channel or [])
         self.nested = nested        # the nested sequence's name, or None
+        self.gain_db = 0.0          # its volume effect and Audio Gain, in dB
+        self.keyframed = False      # its level moves: gain_db is its start
 
     @property
     def channel(self):
@@ -126,6 +141,10 @@ def _int(el, tag, default=0):
         return int(t)
     except (TypeError, ValueError):
         return default
+
+
+def _db(multiplier):
+    return 20.0 * math.log10(multiplier) if multiplier > 0 else SILENT_DB
 
 
 def read_project(path):
@@ -204,6 +223,36 @@ def read_project(path):
             return None, seq.findtext("Name") or "sequence"
         return None, None
 
+    def level_of(item, clip_el):
+        """(gain in dB, whether the level is keyframed) of an audio clip."""
+        db, moves = 0.0, False
+        chain = deref(item.find("ClipTrackItem/ComponentOwner/Components"))
+        comps = chain.findall("ComponentChain/Components/Component") \
+            if chain is not None else []
+        for ref in comps:
+            comp = deref(ref)
+            if comp is None or not (comp.findtext("FilterMatchName")
+                                    or "").startswith("Internal Volume"):
+                continue
+            for pref in comp.findall("AudioComponent/Component/Params/Param"):
+                param = deref(pref)
+                if param is None or param.findtext("Name") != "Level":
+                    continue
+                moves = bool((param.findtext("Keyframes") or "").strip())
+                # The level it starts at: "time,value,..." before any keyframe.
+                start = (param.findtext("StartKeyframe") or "").split(",")
+                said = start[1] if moves and len(start) > 1 \
+                    else param.findtext("CurrentValue")
+                try:
+                    db += max(SILENT_DB, _db(float(said)) + LEVEL_TOP_DB)
+                except (TypeError, ValueError):
+                    pass
+        try:
+            db += _db(float(clip_el.findtext("Gain") or 1.0))
+        except ValueError:
+            pass
+        return max(SILENT_DB, db), moves
+
     def read_track(track_el, kind, n):
         track = Track("{}{}".format("A" if kind == "audio" else "V", n), kind)
         items = track_el.find("ClipTrack/ClipItems/TrackItems")
@@ -227,9 +276,12 @@ def read_project(path):
                 channel = [_int(deref(sec), "ChannelIndex") for sec in
                            clip_el.findall(
                                "SecondaryContents/SecondaryContentItem")] or [0]
-            track.clips.append(Clip(
+            clip = Clip(
                 sub.findtext("Name") or os.path.basename(path or "") or "clip",
-                start, end, src_in, src_out, path, channel, nested))
+                start, end, src_in, src_out, path, channel, nested)
+            if kind == "audio":
+                clip.gain_db, clip.keyframed = level_of(item, clip_el)
+            track.clips.append(clip)
         track.clips.sort(key=lambda c: c.start)
         trans = track_el.find("ClipTrack/TransitionItems/TrackItems")
         track.transitions = len(trans) if trans is not None else 0
@@ -314,9 +366,11 @@ def lines(project):
                 elif len(c.channels) > 1:
                     key += " ({} channels)".format(len(c.channels))
                 files[key] = files.get(key, 0) + 1
-            out.append("    {:<4}{:>5} clips{}  {}".format(
+            gained = sum(1 for c in t.clips if abs(c.gain_db) >= 0.05)
+            out.append("    {:<4}{:>5} clips{}{}  {}".format(
                 t.name, len(t.clips),
                 "  {} transitions".format(t.transitions) if t.transitions else "",
+                "  {} with gain".format(gained) if gained else "",
                 ", ".join("{} ({})".format(k, n) for k, n in files.items())))
     return out
 

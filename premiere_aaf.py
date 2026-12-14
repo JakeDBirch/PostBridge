@@ -3,7 +3,7 @@
     project = premiere_reader.read_project(path)
     plan = plan_sequence(project.main(), ep)       # ep: the episode, or None
     engines.build_aaf_from_clips(plan.slots, plan.track_order, name,
-                                 plan.sample_rate, out_path)
+                                 plan.sample_rate, out_path, gains=plan.gains)
 
 Every audio clip of the sequence goes across where it sits, on its track.
 With an episode, its pool says what each file is, and three things change:
@@ -22,9 +22,14 @@ A stereo clip of a file whose sound is all on one channel -- a narrator's
 read with nothing on the right, or the same on both -- goes across as that
 channel, mono (engines.stereo_as_mono).
 
-What is not carried: fades and dissolves, clip gain and keyframes, speed
-changes (the clip plays at normal speed from its in point), and nested
-sequences.  plan.notes says which of those the sequence had.
+A clip's level -- its volume effect and its Audio Gain -- goes across as
+clip gain.  A recording that stands in for camera sound plays at unity:
+the camera clip's level was set for the camera.
+
+What is not carried: fades and dissolves, level keyframes (the clip takes
+the level it starts at), speed changes (the clip plays at normal speed
+from its in point), and nested sequences.  plan.notes says which of those
+the sequence had.
 """
 
 import os
@@ -39,6 +44,7 @@ class Plan(object):
         # [(source, timeline start, length, source in, track)], samples; a
         # source is a path, or (path, channel) for one channel of a file.
         self.slots = []
+        self.gains = []             # each slot's clip gain, dB
         self.track_order = []
         self.notes = []             # what was left out or changed, in words
         self.missing = []           # media files that are not on disk
@@ -146,7 +152,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
     plan = Plan(seq.name, seq.sample_rate)
     sr = seq.sample_rate
     n = {"mix": 0, "covered": 0, "swapped": 0, "camera": 0, "nested": 0,
-         "retimed": 0, "fades": 0}
+         "retimed": 0, "fades": 0, "gain": 0, "keyframed": 0}
     missing = {}
     names = {}                      # track -> the labels of what it plays
     wide = {}                       # path -> its channel count
@@ -177,6 +183,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
                 n["mix"] += 1
                 continue
             path, src_in, channel = c.path, c.src_in, c.channels
+            gain = c.gain_db if abs(c.gain_db) >= 0.05 else 0.0
             if kind == "video":
                 if _covered(c, rec_spans.get(src, ())):
                     n["covered"] += 1
@@ -188,6 +195,7 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
                         continue
                     swapped.add((path, c.start, c.end))
                     src_in, channel = max(0, c.src_in + off), [0]
+                    gain = 0.0
                     kind = "audio"
                     n["swapped"] += 1
                 else:
@@ -203,6 +211,11 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
                     continue
             if c.retimed:
                 n["retimed"] += 1
+            if gain:
+                n["gain"] += 1
+            if c.keyframed and path == c.path:
+                n["keyframed"] += 1
+            plan.gains.append(gain)
             plan.slots.append((source(path, channel),
                                _samples(c.start, sr), _samples(c.length, sr),
                                _samples(src_in, sr), t.name))
@@ -245,6 +258,10 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
         "says where their recordings line up.")
     say(n["mix"], "The episode's mix is left out ({} clip).",
         "The episode's mix is left out ({} clips).")
+    say(n["gain"], "{} clip carries its gain.", "{} clips carry their gain.")
+    say(n["keyframed"],
+        "{} clip has level keyframes: it plays at the level it starts at.",
+        "{} clips have level keyframes: they play at the level they start at.")
     say(n["retimed"],
         "{} clip has a speed change: it plays at normal speed here.",
         "{} clips have a speed change: they play at normal speed here.")

@@ -57,8 +57,34 @@ class _Project(object):
             self.media[(path, kind)] = sid
         return self.media[(path, kind)]
 
+    def _volume(self, level, keyframes=None):
+        """A clip's volume effect, as its component chain."""
+        mute, lev, comp, chain = (self._id() for _ in range(4))
+        self.objs.append('<AudioComponentParam ObjectID="{}"><Name>Mute</Name>'
+                         '</AudioComponentParam>'.format(mute))
+        self.objs.append(
+            '<AudioComponentParam ObjectID="{}"><StartKeyframe>-9144576,{},0,0'
+            '</StartKeyframe><CurrentValue>{}</CurrentValue>{}<Name>Level</Name>'
+            '</AudioComponentParam>'.format(
+                lev, level, level if keyframes is None else keyframes[-1],
+                "" if keyframes is None else "<Keyframes>{}</Keyframes>".format(
+                    "".join("{},{},0,0;".format(1000 * (i + 1), v)
+                            for i, v in enumerate(keyframes)))))
+        self.objs.append(
+            '<AudioFilterComponent ObjectID="{}"><AudioComponent><Component>'
+            '<Params><Param Index="0" ObjectRef="{}"/><Param Index="1" '
+            'ObjectRef="{}"/></Params></Component></AudioComponent>'
+            '<FilterMatchName>Internal Volume Mono</FilterMatchName>'
+            '</AudioFilterComponent>'.format(comp, mute, lev))
+        self.objs.append(
+            '<AudioComponentChain ObjectID="{}"><ComponentChain><Components>'
+            '<Component Index="0" ObjectRef="{}"/></Components>'
+            '</ComponentChain></AudioComponentChain>'.format(chain, comp))
+        return chain
+
     def _clip(self, kind, start, end, src_in, path=None, channel=0,
-              nested=None, src_len=None):
+              nested=None, src_len=None, level=None, gain=None,
+              keyframes=None):
         if nested:
             src = self._id()
             self.objs.append(
@@ -80,9 +106,10 @@ class _Project(object):
                         secs[-1], src, ch))
         self.objs.append(
             '<{k}Clip ObjectID="{i}"><Clip><Source ObjectRef="{s}"/>'
-            '<InPoint>{a}</InPoint><OutPoint>{b}</OutPoint></Clip>{sec}'
+            '<InPoint>{a}</InPoint><OutPoint>{b}</OutPoint></Clip>{sec}{g}'
             '</{k}Clip>'.format(
                 k=kind, i=clip, s=src, a=T(src_in), b=T(src_in + length),
+                g="" if gain is None else "<Gain>{}</Gain>".format(gain),
                 sec="<SecondaryContents>{}</SecondaryContents>".format("".join(
                     '<SecondaryContentItem Index="{}" ObjectRef="{}"/>'.format(
                         i, s) for i, s in enumerate(secs)))
@@ -91,10 +118,13 @@ class _Project(object):
             '<SubClip ObjectID="{}"><Clip ObjectRef="{}"/><Name>{}</Name>'
             '</SubClip>'.format(sub, clip, os.path.basename(path or "nest")))
         self.objs.append(
-            '<{k}ClipTrackItem ObjectID="{i}"><ClipTrackItem><TrackItem>{st}'
+            '<{k}ClipTrackItem ObjectID="{i}"><ClipTrackItem>{vol}<TrackItem>{st}'
             '<End>{e}</End></TrackItem><SubClip ObjectRef="{s}"/>'
             '</ClipTrackItem></{k}ClipTrackItem>'.format(
                 k=kind, i=item, s=sub, e=T(end),
+                vol="" if level is None else
+                '<ComponentOwner><Components ObjectRef="{}"/></ComponentOwner>'
+                .format(self._volume(level, keyframes)),
                 # Premiere leaves Start out of a clip at the very start.
                 st="<Start>{}</Start>".format(T(start)) if start else ""))
         return item
@@ -409,6 +439,98 @@ def test_the_aaf_holds_the_clips_where_the_sequence_has_them(tmp_path):
     for name in made:
         with wave.open(str(tmp_path / "out" / "cut Audio Files" / name)) as w:
             assert w.getnchannels() == 1 and w.getframerate() == S
+
+
+UNITY = 10 ** (-15 / 20.0)        # a volume effect's Level at 0 dB
+
+
+def _gained(tmp_path):
+    """Four clips of one recording: at unity, turned down 6 dB on its volume
+    effect, given 3 dB of Audio Gain on top of that, and keyframed."""
+    mic = _wav(tmp_path / "audio" / "01MIC1.WAV")
+    p = _Project()
+    p.sequence("EP", audio=[[
+        dict(start=0, end=2, src_in=1, path=mic, level=UNITY),
+        dict(start=3, end=5, src_in=4, path=mic, level=UNITY * 10 ** (-6 / 20.0)),
+        dict(start=6, end=8, src_in=7, path=mic, level=UNITY * 10 ** (-6 / 20.0),
+             gain=10 ** (3 / 20.0)),
+        dict(start=9, end=11, src_in=10, path=mic,
+             level=UNITY * 10 ** (-12 / 20.0), keyframes=[UNITY, 0.05])]])
+    return mic, premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+
+
+def test_a_clips_level_and_audio_gain_are_read_in_db(tmp_path):
+    _mic, seq = _gained(tmp_path)
+    clips = seq.audio_tracks[0].clips
+    assert [round(c.gain_db, 2) for c in clips] == [0.0, -6.0, -3.0, -12.0]
+    assert [c.keyframed for c in clips] == [False, False, False, True]
+    # A clip Premiere never gave a volume effect is at unity.
+    os.makedirs(str(tmp_path / "plain"))
+    _ep, _m, project = _cut(tmp_path / "plain")
+    assert {c.gain_db for c in project.main().audio_clips()} == {0.0}
+
+
+def test_a_clips_gain_goes_across_and_a_swapped_in_recording_plays_at_unity(tmp_path):
+    _mic, seq = _gained(tmp_path)
+    plan = premiere_aaf.plan_sequence(seq, None)
+    assert [round(g, 2) for g in plan.gains] == [0.0, -6.0, -3.0, -12.0]
+    assert plan.notes == [
+        "3 clips carry their gain.",
+        "1 clip has level keyframes: it plays at the level it starts at."]
+    # The camera's level was set for the camera, not for the recording.
+    ep, mic, _mix, cam1, _c2 = _episode(tmp_path / "swap")
+    p = _Project()
+    p.sequence("EP", audio=[
+        [dict(start=0, end=2, src_in=3.5, path=mic)],
+        [dict(start=0, end=2, src_in=1, path=cam1, level=UNITY / 2),
+         dict(start=5, end=7, src_in=6, path=cam1, level=UNITY / 2)]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "swap.prproj")).main()
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert [(s[1], s[3]) for s in plan.slots] == [(0, int(3.5 * S)),
+                                                  (5 * S, int(8.5 * S))]
+    assert plan.gains == [0.0, 0.0]
+
+
+def test_the_aaf_carries_clip_gain_the_way_premieres_own_does(tmp_path):
+    import math
+    aaf2 = pytest.importorskip("aaf2")
+    import engines
+    import pt_check
+    if not engines.check_ffmpeg():
+        pytest.skip("ffmpeg not available")
+    _mic, seq = _gained(tmp_path)
+    plan = premiere_aaf.plan_sequence(seq, None)
+    out = str(tmp_path / "gain.aaf")
+    # Handed over out of order: each gain must stay with its clip.
+    back = list(reversed(range(plan.clips)))
+    engines.build_aaf_from_clips([plan.slots[i] for i in back],
+                                 plan.track_order, plan.name, S, out,
+                                 gains=[plan.gains[i] for i in back])
+    got = []
+    with aaf2.open(out, "r") as f:
+        slot = next(sl for sl in next(f.content.toplevel()).slots
+                    if sl.name == "A1")
+        pos = 0
+        for c in slot.segment.components:
+            kind = type(c).__name__
+            if kind == "OperationGroup":
+                assert c.operation.name == "Mono Audio Gain"
+                assert str(c.operation.auid) == engines._AAF_MONO_GAIN
+                (param,) = list(c.parameters)
+                assert param.name == "Amplitude multiplier"
+                (inner,) = list(c.segments)
+                assert inner.length == c.length
+                got.append((pos // S, inner.start // S,
+                            round(20 * math.log10(float(param.value)), 2)))
+            elif kind == "SourceClip":
+                got.append((pos // S, c.start // S, 0.0))
+            pos += c.length
+    # Unity is a bare clip; the rest sit in the gain effect at their level.
+    assert got == [(0, 1, 0.0), (3, 4, -6.0), (6, 7, -3.0), (9, 10, -12.0)]
+    # ...and the check that reads an AAF back sees all four where they are.
+    assert sorted((round(c.pos, 3), round(c.length, 3), round(c.src_start, 3))
+                  for c in pt_check.read_aaf_clips(out)) == [
+        (0.0, 2.0, 1.0), (3.0, 2.0, 4.0), (6.0, 2.0, 7.0), (9.0, 2.0, 10.0)]
 
 
 def test_an_empty_plan_is_not_written(tmp_path):

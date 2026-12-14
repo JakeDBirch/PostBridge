@@ -146,7 +146,8 @@ def read_aaf_clips(aaf_path):
                 continue
             if rate <= 0 or getattr(seg, "media_kind", "") != "Sound":
                 continue
-            parts = list(seg.components) if hasattr(seg, "components")                 else [seg]
+            parts = [_bare(c) for c in seg.components] \
+                if hasattr(seg, "components") else [_bare(seg)]
             kinds = [type(c).__name__ for c in parts]
 
             def _cross(i, other):
@@ -177,6 +178,17 @@ def read_aaf_clips(aaf_path):
                                     (pos + head) / rate))
                 pos += c.length
     return out
+
+
+def _bare(component):
+    """The clip inside a one-clip effect (a clip gain), else the component:
+    the effect changes how the clip sounds, not where it is."""
+    if type(component).__name__ == "OperationGroup":
+        inner = list(component.segments)
+        if len(inner) == 1 and type(inner[0]).__name__ == "SourceClip" \
+                and inner[0].length == component.length:
+            return inner[0]
+    return component
 
 
 def _cut_point(transition):

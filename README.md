@@ -380,7 +380,9 @@ One channel of a stereo file on a track is sent as that channel alone. A stereo 
 
 A project saved on another machine names its files as that machine saw them (`/Volumes/...`). A file that travelled with the project is found by the project's own relative path or by name beside it; with an episode open, the pool finds it by name.
 
-Not carried, and listed on the screen when the sequence has them: fades and dissolves, clip gain and keyframes, speed changes (the clip plays at normal speed from its in point), nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
+**Clip gain goes across.** A clip's level — its volume effect and its Audio Gain together — is written the way Premiere's own AAF writes it, which Pro Tools imports as clip gain. A recording that stands in for camera sound plays at unity: the camera clip's level was set for the camera.
+
+Not carried, and listed on the screen when the sequence has them: fades and dissolves, level keyframes (the clip takes the level it starts at), speed changes (the clip plays at normal speed from its in point), nested sequences. A clip's or track's mute is not read: a muted clip goes across sounding.
 
 `python premiere_reader.py project.prproj` prints what the reader sees: each sequence, its tracks, and the files on them.
 

@@ -7158,7 +7158,7 @@ def _aaf_wave_summary(n_ch, s_rate, n_bits):
 
 
 def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
-               out_path, _prog, _check_cancel):
+               out_path, _prog, _check_cancel, slot_gains=None):
     """Write the AAF: one track per name in *track_order*, its clips from
     *slots*, then the marker tracks.
 
@@ -7168,6 +7168,9 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
                   channel of a file, which is written as a mono file.
     slot_fades  : [(fade in, fade out)] per slot, samples.
     marker_tracks : [(track name, [(position, label)])].
+    slot_gains  : [dB] per slot, or None.  A clip with a gain is wrapped in
+                  the gain effect Premiere and Avid write, which Pro Tools
+                  imports as clip gain; one at unity is written bare.
     Each source is converted once into "<name> Audio Files" beside the AAF.
     """
     sample_rate   = aaf2.rational.AAFRational("{}/1".format(sr))
@@ -7356,10 +7359,15 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
         dissolve = _aaf_dissolve_maker(f) \
             if any(a or b for a, b in slot_fades) else None
 
-        by_track, fades_by_track = {}, {}
-        for sl, fd in zip(slots, slot_fades):
+        slot_gains = list(slot_gains) if slot_gains else [0.0] * len(slots)
+        with_gain = _aaf_gain_maker(f) \
+            if any(abs(g) >= 0.05 for g in slot_gains) else None
+
+        by_track, fades_by_track, gains_by_track = {}, {}, {}
+        for sl, fd, gn in zip(slots, slot_fades, slot_gains):
             by_track.setdefault(sl[4], []).append(sl)
             fades_by_track.setdefault(sl[4], []).append(fd)
+            gains_by_track.setdefault(sl[4], []).append(gn)
 
         for track_name, clips in by_track.items():
             seq = track_seqs[track_name]
@@ -7386,6 +7394,9 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
                 clip = master.create_source_clip(
                     slot_id=master_slot.slot_id,
                     length=dur_sa + lead + trail, start=src_in_sa - lead)
+                gain_db = gains_by_track[track_name][i]
+                if with_gain is not None and abs(gain_db) >= 0.05:
+                    clip = with_gain(clip, gain_db)
                 seq.components.append(clip)
                 if tail[0] == "x":
                     # From `pre` before the cut to `post` after it: the
@@ -7454,10 +7465,11 @@ def _write_aaf(slots, slot_fades, track_order, marker_tracks, seq_name, sr,
 
 
 def build_aaf_from_clips(slots, track_order, seq_name, sr, out_path,
-                         progress_cb=None, cancel_event=None):
+                         progress_cb=None, cancel_event=None, gains=None):
     """An AAF of plain clips -- a sequence read from somewhere else (see
     premiere_aaf.plan_sequence), with no script behind it.  slots and
-    track_order as _write_aaf takes them; no fades, no marker tracks."""
+    track_order as _write_aaf takes them; no fades, no marker tracks.
+    gains: each slot's clip gain in dB, when any has one."""
     if not HAS_AAF:
         raise RuntimeError("pyaaf2 is not installed. Run: pip install pyaaf2")
     if not slots:
@@ -7473,9 +7485,13 @@ def build_aaf_from_clips(slots, track_order, seq_name, sr, out_path,
             raise BuildCancelled("Build cancelled by user")
 
     # A track holds one clip at a time, in timeline order.
-    slots = sorted(slots, key=lambda s: (track_order.index(s[4]), s[1]))
+    gains = list(gains) if gains else [0.0] * len(slots)
+    order = sorted(range(len(slots)), key=lambda i: (
+        track_order.index(slots[i][4]), slots[i][1]))
+    slots = [slots[i] for i in order]
     _write_aaf(slots, [(0, 0)] * len(slots), list(track_order), [], seq_name,
-               sr, out_path, _prog, _check_cancel)
+               sr, out_path, _prog, _check_cancel,
+               slot_gains=[gains[i] for i in order])
     return out_path
 
 
@@ -7707,6 +7723,39 @@ def build_aaf(results, int_assets, vo_bins, parts, seq_name, gap_secs,
 
 _AAF_MONO_DISSOLVE = "0c3bea41-fc05-11d2-8a29-0050040ef7d2"
 _AAF_PARAM_LEVEL   = "e4962320-2267-11d3-8a4c-0050040ef7d2"
+
+
+_AAF_MONO_GAIN       = "9d2ea894-0968-11d3-8a38-0050040ef7d2"
+_AAF_PARAM_AMPLITUDE = "e4962321-2267-11d3-8a4c-0050040ef7d2"
+
+
+def _aaf_gain_maker(f):
+    """with_gain(source clip, dB) -> the clip inside a Mono Audio Gain
+    effect, for the open AAF file *f*: what Premiere's own AAF export wraps
+    every clip in, its "Amplitude multiplier" a constant.  Pro Tools reads
+    it as the clip's gain."""
+    op_def = f.create.OperationDef(_AAF_MONO_GAIN, "Mono Audio Gain",
+                                   "Mono Audio Gain")
+    f.dictionary.register_def(op_def)
+    op_def.media_kind = "sound"
+    op_def.number_inputs = 1
+    op_def["IsTimeWarp"].value = False
+    op_def["Bypass"].value = 0
+    op_def["OperationCategory"].value = "OperationCategory_Effect"
+    param_def = f.create.ParameterDef(_AAF_PARAM_AMPLITUDE,
+                                      "Amplitude multiplier",
+                                      "Amplitude multiplier", "Rational")
+    f.dictionary.register_def(param_def)
+    op_def.parameters.append(param_def)
+
+    def with_gain(clip, db):
+        og = f.create.OperationGroup("Mono Audio Gain", clip.length, "sound")
+        og.parameters.append(f.create.ConstantValue(
+            "Amplitude multiplier", "{}/100000000".format(
+                int(round(10.0 ** (db / 20.0) * 100000000)))))
+        og.segments.append(clip)
+        return og
+    return with_gain
 
 
 def _aaf_dissolve_maker(f):
