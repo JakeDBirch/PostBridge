@@ -149,9 +149,19 @@ def test_the_screen_shows_and_copies_the_rows(tmp_path, monkeypatch):
         monkeypatch.setattr(threading.Thread, "start",
                             lambda self: self.run())
         monkeypatch.setattr(app, "_ui", lambda cb: cb())
+        # The home page is the two ways into a project until one is open;
+        # the workflows follow.
+        def _tiles():
+            return [w.cget("text") for w in _all_widgets(app)
+                    if isinstance(w, tk.Label)]
         app._home()
-        assert any(isinstance(w, tk.Label) and w.cget("text") == "Music Report"
-                   for w in _all_widgets(app))
+        assert "Load project folder" in _tiles() and "Open project" in _tiles()
+        assert "Music Report" not in _tiles()
+        import episode as EP
+        app._ep = EP.new_episode(str(tmp_path))
+        app._home()
+        assert "Music Report" in _tiles() and "Session Converter" in _tiles()
+        app._ep = None
         app._music_report(ptx)
         app.update()
         assert app._mr_title.get() == "GF 14 JesseJames"

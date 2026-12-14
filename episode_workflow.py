@@ -46,6 +46,109 @@ class EpisodeWorkflowMixin:
             return
         self._ep = EP.new_episode(root)
         self.workflow = "episode"
+        # A new project says where its recordings and footage are first.
+        self._ep_folders()
+
+    def _ep_open_project(self):
+        """Open a project's own file, wherever it is."""
+        last = self._prefs.get("last_project", "")
+        path = filedialog.askopenfilename(
+            title="Open project",
+            initialdir=os.path.dirname(last) if last and os.path.isfile(last)
+            else None,
+            filetypes=[("PostBridge project", "*" + EP.EPISODE_EXT),
+                       ("All files", "*.*")])
+        if path:
+            self._ep_open_file(os.path.normpath(path))
+
+    # ── The audio and video folders ──────────────────────────────────────
+
+    def _ep_folders(self):
+        """Ask where the project's recordings and camera footage are.  A
+        new project comes here before its folder is looked through; an
+        open one from FOLDERS…, and is looked through again after."""
+        ep = self._ep
+        self._clear()
+        self._section("PROJECT — {}".format(ep["title"]))
+        tk.Label(self.body, text=ep["root"], font=FB, bg=BG, fg=SUB).pack(anchor="w")
+        tk.Label(self.body, font=FB, bg=BG, fg=TEXT, justify="left", anchor="w",
+                 wraplength=1000,
+                 text="Where are this project's interview recordings and its "
+                      "camera footage? Only those folders are looked through "
+                      "for each, so music, bounces and exports elsewhere stay "
+                      "out of the way. Leave one as the whole project folder "
+                      "to look everywhere.").pack(anchor="w", pady=(14, 6))
+        had = ep.get("folders")
+        now = dict(had) if had else EP.guess_folders(ep["root"])
+        self._ep_folder_vars = {}
+
+        def _show(kind):
+            r = self._ep_folder_vars[kind].get()
+            labels[kind].config(text=r or "the whole project folder",
+                                fg=TEXT if r else SUB)
+
+        def _choose(kind):
+            cur = self._ep_folder_vars[kind].get()
+            start = os.path.join(ep["root"], cur) if cur else ep["root"]
+            path = filedialog.askdirectory(
+                title="The project's {} folder".format(kind), initialdir=start)
+            if not path:
+                return
+            if not EP.inside(ep, path):
+                messagebox.showwarning(
+                    "Outside the project",
+                    "Choose a folder inside the project folder:\n" + ep["root"])
+                return
+            r = EP.rel(ep, path).replace("\\", "/").strip("/")
+            self._ep_folder_vars[kind].set("" if r == "." else r)
+            _show(kind)
+
+        def _whole(kind):
+            self._ep_folder_vars[kind].set("")
+            _show(kind)
+
+        labels = {}
+        for kind, title, note in (
+                ("audio", "AUDIO FOLDER", "interview recordings"),
+                ("video", "VIDEO FOLDER", "camera footage")):
+            self._ep_folder_vars[kind] = tk.StringVar(value=now.get(kind) or "")
+            card = tk.Frame(self.body, bg=SURF, highlightbackground=BORDER,
+                            highlightthickness=1)
+            card.pack(fill="x", pady=(10, 0))
+            row = tk.Frame(card, bg=SURF)
+            row.pack(fill="x", padx=20, pady=14)
+            tk.Label(row, text=title, font=FBT, bg=SURF, fg=TEXT, width=14,
+                     anchor="w").pack(side="left")
+            self._btn(row, "CHOOSE…", lambda k=kind: _choose(k),
+                      small=True).pack(side="right")
+            self._btn(row, "WHOLE PROJECT", lambda k=kind: _whole(k),
+                      small=True).pack(side="right", padx=(0, 6))
+            labels[kind] = tk.Label(row, text="", font=FB, bg=SURF, fg=TEXT,
+                                    anchor="w")
+            labels[kind].pack(side="left", padx=(8, 0))
+            tk.Label(row, text="·  " + note, font=FB, bg=SURF,
+                     fg=SUB).pack(side="left", padx=(10, 0))
+            _show(kind)
+        if not had and any(now.values()):
+            tk.Label(self.body, font=FB, bg=BG, fg=SUB, anchor="w",
+                     text="Guessed from the folders' names: change either "
+                          "if it is wrong.").pack(anchor="w", pady=(8, 0))
+
+        nav = tk.Frame(self.body, bg=BG)
+        nav.pack(fill="x", pady=(18, 0))
+        self._btn(nav, "← BACK", self._ep_view if ep.get("media") or had
+                  else self._ep_folders_cancel).pack(side="left")
+        self._btn(nav, "LOOK THROUGH THE FOLDERS →", self._ep_folders_done,
+                  color=ACCENT).pack(side="right")
+
+    def _ep_folders_cancel(self):
+        """Back out of a project that was never looked through."""
+        self._ep = None
+        self._home()
+
+    def _ep_folders_done(self):
+        ep = self._ep
+        ep["folders"] = {k: v.get() for k, v in self._ep_folder_vars.items()}
         self._ep_scan()
 
     def _ep_open_file(self, path):
@@ -62,6 +165,8 @@ class EpisodeWorkflowMixin:
             except Exception as e:
                 messagebox.showerror("Save episode failed", str(e))
         self.workflow = "episode"
+        self._prefs["last_project"] = path
+        self._save_prefs()
         self._ep_links_note = None
         self._ep_view()
         self._mark_saved()
@@ -348,7 +453,8 @@ class EpisodeWorkflowMixin:
             try:
                 res = EP.scan(ep["root"], progress=_progress,
                               excluded=ep.get("excluded"),
-                              included=ep.get("included"))
+                              included=ep.get("included"),
+                              folders=ep.get("folders"))
             except Exception as e:
                 msg = str(e)    # `e` is unbound by the time the lambda runs
                 self._ui(lambda: messagebox.showerror("Scan failed", msg))
@@ -395,7 +501,7 @@ class EpisodeWorkflowMixin:
         save_btn[0].pack(side="right")
         self._btn(hdr, "↻ RESCAN FOLDER", self._ep_scan, small=True
                   ).pack(side="right", padx=(0, 6))
-        self._btn(hdr, "CHANGE FOLDER…", self._ep_start, small=True
+        self._btn(hdr, "FOLDERS…", self._ep_folders, small=True
                   ).pack(side="right", padx=(0, 6))
         tk.Label(self.body, text=ep["root"], font=FB, bg=BG, fg=SUB).pack(anchor="w")
         self._ep_summary = tk.Label(self.body, text=self._ep_summary_text(),
@@ -961,10 +1067,12 @@ class EpisodeWorkflowMixin:
                     pass
             self.after(30, _back)
 
-    _EP_ASIDE_ORDER = {"excluded": 0, "pt_copy": 1, "duplicate": 2, "short": 3, "noise": 4}
+    _EP_ASIDE_ORDER = {"excluded": 0, "pt_copy": 1, "duplicate": 2, "short": 3,
+                       "outside": 4, "noise": 5}
     _EP_ASIDE_TITLES = {"excluded": "Put aside by you", "pt_copy": "Pro Tools session audio",
                         "duplicate": "Copies of a recording already listed",
                         "short": "Too short to be a recording",
+                        "outside": "Outside the audio and video folders",
                         "noise": "Library, renders, caches"}
 
     def _ep_render_aside(self, body, aside):

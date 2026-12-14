@@ -97,9 +97,54 @@ def _open_fresh(app, monkeypatch, project, reset=True):
                     os.remove(os.path.join(dp, fn))
     monkeypatch.setattr(episode_workflow.filedialog, "askdirectory", lambda **k: project)
     app._select_workflow("episode")
+    if not app._ep.get("media"):
+        # A new project asks for its audio and video folders first; the
+        # fixture's recordings and footage are all over, so: everywhere.
+        assert app._ep["folders"] is None
+        for var in app._ep_folder_vars.values():
+            var.set("")
+        app._ep_folders_done()
     assert _wait(app, lambda: bool(getattr(app, "_ep", None) and app._ep.get("media"))), \
         "scan never finished"
     _pump(app, 10)
+    assert not app._errors, "\n".join(app._errors)
+
+
+def test_a_new_project_asks_for_its_audio_and_video_folders(app, monkeypatch,
+                                                            project):
+    import episode_workflow
+    for n in os.listdir(project):
+        if n.endswith(EP.EPISODE_EXT):
+            os.remove(os.path.join(project, n))
+    monkeypatch.setattr(episode_workflow.filedialog, "askdirectory",
+                        lambda **k: project)
+    app._select_workflow("episode")
+    # Nothing is looked through until the folders are said; the names are
+    # a first guess.
+    assert app._ep["folders"] is None and not app._ep["media"]
+    assert app._ep_folder_vars["video"].get() == "02_MEDIA/RAW"
+    app._ep_folder_vars["audio"].set("02_MEDIA")
+    app._ep_folders_done()
+    assert _wait(app, lambda: bool(app._ep.get("media"))), "scan never finished"
+    _pump(app, 10)
+    assert app._ep["folders"] == {"audio": "02_MEDIA", "video": "02_MEDIA/RAW"}
+    media = app._ep["media"]
+    # Footage and recordings outside their folders are put aside, unmeasured.
+    for r, rec in media.items():
+        under = (r + "/").startswith(app._ep["folders"][rec["kind"]] + "/")
+        assert under or rec["status"] != "source", r
+    outside = [r for r, rec in media.items() if rec["status"] == "outside"]
+    assert all(media[r]["duration_s"] is None for r in outside)
+    # Saved, the project opens as it was left: no asking again.
+    app._ep_save()
+    path = app._ep["file_path"]
+    app._ep = None
+    monkeypatch.setattr(episode_workflow.filedialog, "askopenfilename",
+                        lambda **k: path)
+    app._home(); _pump(app, 3)
+    app._select_workflow("open_project"); _pump(app, 10)
+    assert app._ep["folders"] == {"audio": "02_MEDIA", "video": "02_MEDIA/RAW"}
+    assert app.workflow == "episode" and app._ep.get("media")
     assert not app._errors, "\n".join(app._errors)
 
 

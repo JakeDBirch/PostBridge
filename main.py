@@ -852,7 +852,8 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         self._clear()
         tk.Frame(self.body, bg=BG, height=30).pack()
 
-        tk.Label(self.body, text="Choose a workflow",
+        tk.Label(self.body, text="Choose a workflow"
+                 if getattr(self, "_ep", None) else "Start with a project",
                  font=FBT, bg=BG, fg=SUB).pack(pady=(0, 16))
 
         # The "Resume last project" row that used to sit here is gone.  It
@@ -873,58 +874,81 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         _ARR_FONT   = (_SANS, 20, "bold")
         hover_bg    = "#303030"
 
+        # With no project loaded the home page is two doors into one; the
+        # workflows follow once a project is open, and run on it.
         _ep = getattr(self, "_ep", None)
-        workflows = [
-            ("Episode" if not _ep else "Episode  \u2014  {}".format(_ep.get("title", "")),
-             "episode",
-             ("Choose the project folder once. PostBridge finds the interview "
-              "recordings and camera footage, folds Pro Tools copies, sets "
-              "music and effects aside, and carries the links into every "
-              "stage below.") if not _ep else
-             ("Back to the open episode: its sources, cameras and stages. "
-              "Use CHANGE FOLDER there to start another."),
-             True),
-            ("Pull Quotes",
-             "pull_quotes",
-             "Transcribe interview sessions, browse the transcripts, and "
-             "copy passages as ready-to-paste [TOKEN in-out] blocks for your script.",
-             HAS_WHISPER),
-            ("Format Script",
-             "script_formatter",
-             "Build [PART], [VO] and [TOKEN in-out] blocks and copy them "
-             "into your script.",
-             True),
-            ("Reconcile Script \u2192 Session",
-             "script_session",
-             "Whisper-reconcile a script and export as AAF or XML \u2014 "
-             "format is chosen at the export step.",
-             HAS_WHISPER),
-            ("Session Converter",
-             "session_converter",
-             "Between Pro Tools and Premiere, either way: a Pro Tools "
-             "session (or an AAF from it) becomes an XML with its video "
-             "matched underneath, and a Premiere project becomes an AAF "
-             "of a sequence's audio.",
-             HAS_AAF),
-            ("Music Report",
-             "music_report",
-             "Read the episode's Pro Tools session or Premiere project "
-             "and list every APM track on its tracks, stems folded into "
-             "one, as rows ready to paste into APM's reporting sheet.",
-             True),
-        ]
+        if not _ep:
+            workflows = [
+                ("Load project folder",
+                 "episode",
+                 "Choose an episode's folder and say where its audio and "
+                 "video are. PostBridge finds the interview recordings and "
+                 "camera footage and carries them into every workflow. A "
+                 "folder that already holds a project opens as it was left.",
+                 True),
+                ("Open project",
+                 "open_project",
+                 "Open a project's file (.pb_episode.json): its folders, "
+                 "sources and every stage's saved work.",
+                 True),
+            ]
+        else:
+            workflows = [
+                ("Project  \u2014  {}".format(_ep.get("title", "")),
+                 "episode",
+                 "The open project: its sources, cameras, folders and stages.",
+                 True),
+                ("Pull Quotes",
+                 "pull_quotes",
+                 "Transcribe interview sessions, browse the transcripts, and "
+                 "copy passages as ready-to-paste [TOKEN in-out] blocks for "
+                 "your script.",
+                 HAS_WHISPER),
+                ("Format Script",
+                 "script_formatter",
+                 "Build [PART], [VO] and [TOKEN in-out] blocks and copy them "
+                 "into your script.",
+                 True),
+                ("Reconcile Script \u2192 Session",
+                 "script_session",
+                 "Whisper-reconcile a script and export as AAF or XML \u2014 "
+                 "format is chosen at the export step.",
+                 HAS_WHISPER),
+                ("Session Converter",
+                 "session_converter",
+                 "Between Pro Tools and Premiere, either way: a Pro Tools "
+                 "session (or an AAF from it) becomes an XML with its video "
+                 "matched underneath, and a Premiere project becomes an AAF "
+                 "of a sequence's audio.",
+                 HAS_AAF),
+                ("Music Report",
+                 "music_report",
+                 "Read the project's Pro Tools session or Premiere project "
+                 "and list every APM track on its tracks, stems folded into "
+                 "one, as rows ready to paste into APM's reporting sheet.",
+                 True),
+            ]
+            other = tk.Frame(cards_frame, bg=BG)
+            other.pack(fill="x", pady=(0, 10))
+            tk.Label(other, text="Another project:", font=_DESC_FONT, bg=BG,
+                     fg=SUB).pack(side="left", padx=(0, 10))
+            self._btn(other, "LOAD PROJECT FOLDER\u2026", self._ep_start,
+                      small=True).pack(side="left", padx=(0, 6))
+            self._btn(other, "OPEN PROJECT\u2026", self._ep_open_project,
+                      small=True).pack(side="left")
+        _compact = bool(_ep)
 
         for title, wf_key, desc, available in workflows:
             card = tk.Frame(cards_frame, bg=SURF,
                             highlightbackground=BORDER, highlightthickness=1)
-            card.pack(fill="x", pady=(0,12))
+            card.pack(fill="x", pady=(0, 8 if _compact else 12))
 
             # Left accent stripe (always shown; brighter when available)
             stripe_color = ACCENT if available else BORDER
             tk.Frame(card, bg=stripe_color, width=4).pack(side="left", fill="y")
 
             inner = tk.Frame(card, bg=SURF)
-            inner.pack(fill="x", padx=24, pady=20)
+            inner.pack(fill="x", padx=24, pady=11 if _compact else 20)
 
             left = tk.Frame(inner, bg=SURF)
             left.pack(side="left", fill="both", expand=True)
@@ -935,7 +959,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
 
             desc_lbl = tk.Label(left, text=desc, font=_DESC_FONT,
                                 bg=SURF, fg=SUB, justify="left",
-                                wraplength=640, anchor="w")
+                                wraplength=1150, anchor="w")
             desc_lbl.pack(anchor="w", pady=(5,0))
 
             arr_lbl = tk.Label(inner, text="\u2192", font=_ARR_FONT,
@@ -1054,6 +1078,18 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
     def _select_workflow(self, key):
         self.workflow = key
         self._export_fmt = None   # reset any previous format choice
+        if key == "open_project":
+            self.workflow = None
+            self._ep_open_project()
+            return
+        # With a project open, the workflows that have a place in it run
+        # on it: its sessions, its script, its pool.
+        if getattr(self, "_ep", None) and key in ("pull_quotes",
+                                                  "script_session"):
+            self.workflow = None
+            (self._ep_launch_pq if key == "pull_quotes"
+             else self._ep_launch_s2s)()
+            return
         if key in ("script_aaf", "script_xml", "script_session"):
             _last = self._prefs.get("last_script", "")
             _init_dir = os.path.dirname(_last) if _last and os.path.isfile(_last) else None

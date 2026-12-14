@@ -103,10 +103,72 @@ def new_episode(root, title=None):
         # of a recording, a short clip, something in a library folder.
         # In the pool whatever a scan thinks of them (survives a rescan).
         "included": [],
+        # Where the recordings and the camera footage are, each a folder
+        # under root ("" for the whole project folder): {"audio", "video"}.
+        # None until the user has said -- see set_folders.
+        "folders":  None,
         "links":    {"script": None, "aaf": None, "mix": None},
         # Each workflow's saved work (see STAGE_*).
         "stages":   {},
     }
+
+
+_AUDIO_DIR_RE = re.compile(r"audio|sound|recording|interview|\bvo\b|mics?\b",
+                           re.IGNORECASE)
+_VIDEO_DIR_RE = re.compile(r"video|footage|camera|\bcams?\b|\braw\b",
+                           re.IGNORECASE)
+
+
+def guess_folders(root):
+    """A first guess at {"audio", "video"} from the names of the folders
+    just under *root* and one level below: "" where nothing says."""
+    found = {"audio": "", "video": ""}
+    try:
+        tops = sorted(d for d in os.listdir(root)
+                      if os.path.isdir(os.path.join(root, d))
+                      and not d.startswith("."))
+    except OSError:
+        return found
+    cands = list(tops)
+    for d in tops:
+        try:
+            cands += sorted(d + "/" + s for s in os.listdir(os.path.join(root, d))
+                            if os.path.isdir(os.path.join(root, d, s))
+                            and not s.startswith("."))
+        except OSError:
+            pass
+    for kind, rx in (("video", _VIDEO_DIR_RE), ("audio", _AUDIO_DIR_RE)):
+        for c in cands:
+            name = c.split("/")[-1].replace("_", " ")
+            if _NOISE_DIR_RE.match(c.split("/")[-1]) or \
+                    _PT_AUDIO_DIR_RE.match(c.split("/")[-1]):
+                continue
+            if rx.search(name) and c != found["video"]:
+                found[kind] = c
+                break
+    return found
+
+
+def set_folders(ep, audio, video):
+    """Say where the episode's recordings and camera footage are: absolute
+    folders inside the project, or "" / None for the whole project folder.
+    Raises ValueError for a folder outside the project."""
+    out = {}
+    for kind, path in (("audio", audio), ("video", video)):
+        if not path:
+            out[kind] = ""
+            continue
+        if not inside(ep, path):
+            raise ValueError("The {} folder must be inside the project "
+                             "folder.".format(kind))
+        r = rel(ep, path).replace("\\", "/").strip("/")
+        out[kind] = "" if r in (".", "") else r
+    ep["folders"] = out
+    return out
+
+
+def _under(relpath, folder):
+    return not folder or (relpath.lower() + "/").startswith(folder.lower() + "/")
 
 
 def episode_file_for(root, title=None):
@@ -846,7 +908,8 @@ def classify_path(relpath):
     return None, ""
 
 
-def scan(root, progress=None, excluded=None, workers=4, included=None):
+def scan(root, progress=None, excluded=None, workers=4, included=None,
+         folders=None):
     """Find the media under *root* and sort it.
 
     Returns {"files": {rel: record}, "sources": {name: {...}},
@@ -857,7 +920,13 @@ def scan(root, progress=None, excluded=None, workers=4, included=None):
     excluded.  *excluded* is the user's own put-aside list; it wins over
     everything.  *progress(done, total, text)* is called as durations are
     probed.
+
+    *folders* is the episode's {"audio", "video"}: a recording outside the
+    audio folder, or footage outside the video folder, is put aside as
+    "outside" and never measured.  What a folder's name already says about
+    a file (a mix, a Pro Tools copy, library music) is said all the same.
     """
+    folders = folders or {}
     root = os.path.abspath(root)
     excluded = set(excluded or [])
     # What the user brought back: never put aside again, for any reason.
@@ -896,6 +965,8 @@ def scan(root, progress=None, excluded=None, workers=4, included=None):
                 status, reason = "excluded", "put aside"
             elif r in included:
                 status, reason = None, ""
+            elif status is None and not _under(r, folders.get(kind)):
+                status, reason = "outside", "outside the {} folder".format(kind)
             files[r] = {"kind": kind, "size": size, "duration_s": None,
                         "status": status, "reason": reason, "dup_of": None}
 

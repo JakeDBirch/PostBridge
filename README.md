@@ -79,7 +79,11 @@ The three workflows below each used to keep their own file and their own media l
 
 ### Choose the folder once
 
-From the home screen pick **Episode** and choose the project folder — any folder; the `02_MEDIA` / `03_AUDIO` layout is not required. If an episode file is already there it opens; otherwise PostBridge looks through the folder once and sorts what it finds:
+The home screen starts with two buttons and nothing else. **Load project folder** takes an episode's folder; **Open project** takes a project's own file (`.pb_episode.json`). Once a project is open, the home screen lists the workflows — Pull Quotes, Format Script, Script → Session, Session Converter, Music Report — and Pull Quotes, Script → Session and the Session Converter run on the open project: its sessions, its script, its pool.
+
+A folder loaded for the first time asks where its **audio folder** (interview recordings) and **video folder** (camera footage) are, with a first guess from the folders' names. Only those folders are looked through for each kind; a recording or camera file elsewhere is listed under *Outside the audio and video folders* and can be brought in from there. Leave either as the whole project folder to look everywhere. A project that was saved opens as it was left and is not asked again; **FOLDERS…** on the project page changes them and looks through the folder again.
+
+Pick **Load project folder** and choose the project folder — any folder; the `02_MEDIA` / `03_AUDIO` layout is not required. If an episode file is already there it opens; otherwise PostBridge looks through the folder once and sorts what it finds:
 
 - **Recordings and footage** become candidate sources. Running times are measured; nothing is hashed in full.
 - **Pro Tools copies** — the session's `Audio Files` folder holds a copy of every recording ever imported, plus every music cue and effect auditioned. Copies of a recording that exists elsewhere are folded onto the original. Everything else in that folder is listed, with its length, for a one-click **USE AS SOURCE**; it is never assumed to be a recording.

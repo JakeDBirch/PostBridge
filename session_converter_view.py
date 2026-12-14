@@ -53,7 +53,8 @@ class SessionConverterMixin:
             ("Pro Tools → Premiere",
              "Read a Pro Tools session (or an AAF from it), match its clips "
              "to video files by source name, and write an XML.",
-             "OPEN SESSION OR AAF…", self._sc_open_pt),
+             "OPEN THE PROJECT'S SESSION" if ep else "OPEN SESSION OR AAF…",
+             self._sc_open_pt),
             ("Premiere → Pro Tools",
              "Read a Premiere project and send a sequence's audio across as "
              "an AAF." + (" The open episode's project is read, and camera "
@@ -73,7 +74,7 @@ class SessionConverterMixin:
             tk.Label(inner, text=title, font=FBT, bg=SURF, fg=TEXT,
                      anchor="w").pack(fill="x")
             tk.Label(inner, text=desc, font=FB, bg=SURF, fg=SUB, anchor="w",
-                     justify="left", wraplength=640).pack(fill="x", pady=(4, 0))
+                     justify="left", wraplength=1150).pack(fill="x", pady=(4, 0))
 
         self._sc_status = tk.Label(
             self.body, font=FB, bg=BG, fg=SUB, anchor="w", justify="left",
@@ -104,6 +105,10 @@ class SessionConverterMixin:
 
     def _sc_open_pt(self):
         from aaf_workflow import PT_SOURCE_TYPES
+        if getattr(self, "_ep", None):
+            # The open project's own session and setup, its pool assigned.
+            self._ep_launch_aaf()
+            return
         path = filedialog.askopenfilename(
             title="Open a Pro Tools session or an AAF",
             filetypes=PT_SOURCE_TYPES)
@@ -113,4 +118,6 @@ class SessionConverterMixin:
     def _sc_open_premiere(self):
         # With an episode open its own project is read; with none, the
         # Premiere screen asks for one.
+        if getattr(self, "_ep", None) and not self._ep_ready():
+            return
         self._premiere_aaf(from_converter=True)
