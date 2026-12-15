@@ -641,30 +641,33 @@ def test_an_edge_with_no_fade_gets_none_from_a_trim(view):  # noqa: F811
     assert _fades(app, 1) == [("out", pytest.approx(13.0), 0.0)]
 
 
-def test_trimming_one_side_of_a_crossfade_moves_only_the_cut(view):  # noqa: F811
+def test_a_crossfade_rides_with_its_cut_through_a_trim(view):  # noqa: F811
     app, win = view
     _res(app, 1)["segments"] = [(10.0, 11.0), (12.0, 14.0)]
     app.fade_var.set(0.400)                     # 0.2 s either side of the cut
     win.refresh()
     win.restore_view(100.0, 0.0, 0.0)
     win.redraw()
-    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.2))
-    # The right side's in, 0.1 s later: its audio slides up to the cut, and
-    # the crossfade's end -- at 12.2 s of it -- comes 0.1 s nearer.
+    x = ("x", pytest.approx(0.2), pytest.approx(0.2))
+    assert win._clip(1).shapes[1][0] == x
+    # Either side trimmed, in or out: the crossfade is as it was.
     _trim(win, 1, 1, "in", 0.1)
     assert _res(app, 1)["segments"][1][0] == pytest.approx(12.1)
-    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.1))
-    # Opened out 0.3 s: the end is where it was, 0.4 s after the cut now.
+    assert win._clip(1).shapes[1][0] == x
     _trim(win, 1, 1, "in", -0.3)
-    assert _res(app, 1)["segments"][1][0] == pytest.approx(11.8)
-    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.4))
-    # The left side's out, 0.1 s earlier: the part before the cut shortens.
+    assert win._clip(1).shapes[1][0] == x
     _trim(win, 1, 0, "out", -0.1)
-    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.1), pytest.approx(0.4))
-    # Trimmed past the crossfade's end on its side: the default again.
-    _trim(win, 1, 1, "in", 0.6)
+    assert win._clip(1).shapes[1][0] == x
     assert _fades(app, 1) == []
-    assert win._clip(1).shapes[1][0] == ("x", pytest.approx(0.2), pytest.approx(0.2))
+    # One set by hand keeps its length too.
+    engines.set_edge_fade(_res(app, 1), "out", 10.9, 0.6)
+    engines.set_edge_fade(_res(app, 1), "in", 11.8, 0.6)
+    win.refresh()
+    was = win._clip(1).shapes[1][0]
+    assert was[0] == "x"
+    _trim(win, 1, 1, "in", 0.1)
+    now = win._clip(1).shapes[1][0]
+    assert now == ("x", pytest.approx(was[1]), pytest.approx(was[2]))
 
 
 def test_the_fade_follows_the_edge_while_it_is_dragged(view):  # noqa: F811

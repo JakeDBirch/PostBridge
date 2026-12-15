@@ -57,7 +57,8 @@ AAF:
     edge is taken up to EDGE_PX inside its region, and the pointer says
     which side of a boundary that is.  A fade's far end stays on its audio
     through a trim (_fade_pin): the fade grows as the edge opens out and
-    shrinks as it comes in, and past that end the edge takes the default;
+    shrinks as it comes in, and past that end the edge takes the default.
+    A crossfade doesn't: it rides with its cut at the length it was;
   * hold Shift and nothing after the edit moves.  Shift-drag a boundary
     where two regions butt -- either side of it -- or the silence between
     two, to roll it: the out before and the in after move together by the
@@ -1608,9 +1609,10 @@ class AssemblyWindow(object):
             "double-click = show the surrounding audio).  Edge: trim, into "
             "the dimmed audio too -- the pointer shows which side of a "
             "boundary it has, and Shift takes both (the double arrow).  "
-            "A fade's other end stays on its audio through a trim: open "
-            "the edge out and the fade is longer, trim past it and the "
-            "edge is back on the default.  "
+            "A fade in or out keeps its other end on its audio through a "
+            "trim: open the edge out and the fade is longer, trim past it "
+            "and the edge is back on the default.  A crossfade rides with "
+            "its cut.  "
             "Dimmed: click to listen from there, "
             "drag a cut to move both its edges, double-click it to bring "
             "it back.  Gap: drag to "
@@ -5272,18 +5274,9 @@ class AssemblyWindow(object):
         src = c.segments[k][0 if side == "in" else 1]
         mine = (c.order, side, src)
         own = engines._edge_fade_entry(c.res, side, src)
-        if shape[0] == "x" and not held and shape[1] + shape[2] > 0:
-            other = [e for e in self._fade_edges(c, k, side)
-                     if e[1] != side]
-            if other:
-                # A crossfade runs `pre` before the cut and `post` after.
-                # The part over this region's audio is the other edge's
-                # fade (half of it); this edge's sets the part over the
-                # other region, which a trim here doesn't move.
-                pre, post = shape[1], shape[2]
-                return {"kind": "x", "edge": mine, "other": other[0],
-                        "keep": 2 * (pre if side == "in" else post),
-                        "half": post if side == "in" else pre}
+        # A fade in or out only.  A crossfade rides with its cut, the
+        # length it was: holding its ends still made every trim at a cut
+        # reshape the crossfade.
         if shape[0] == "f" and (shape[1] > 0 or own is not None):
             return {"kind": "f", "edge": mine, "len": shape[1]}
         return None
@@ -5301,18 +5294,10 @@ class AssemblyWindow(object):
         more = (src0 - src) if side == "in" else (src - src0)
         if abs(more) < 1e-6:
             return []
-        ops = [(order, side, src0, None)]
-        if pin["kind"] == "f":
-            secs = pin["len"] + more if pin["len"] > 0 else 0.0
-            if pin["len"] > 0 and secs <= 1e-4:
-                secs = None                  # trimmed past it: the default
-            return ops + [(order, side, src, secs)]
-        half = pin["half"] + more
-        if half <= 1e-4:                     # past the crossfade's end
-            return ops + [(order, side, src, None),
-                          pin["other"] + (None,)]
-        return ops + [(order, side, src, pin["keep"]),
-                      pin["other"] + (min(2 * half, FADE_MAX),)]
+        secs = pin["len"] + more if pin["len"] > 0 else 0.0
+        if pin["len"] > 0 and secs <= 1e-4:
+            secs = None                      # trimmed past it: the default
+        return [(order, side, src0, None), (order, side, src, secs)]
 
     # A "space" is the silence in front of one region, which is what
     # moving that region changes: {"order", "k", "owner", "value"}, and for

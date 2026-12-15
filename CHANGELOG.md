@@ -4,6 +4,10 @@
 
 ## December 14, 2026
 
+### Assembly: a crossfade rides with its cut again
+- Trimming either side of a crossfaded cut leaves the crossfade as it was, moved with the cut. Since December 10 its far end had stayed on the audio, so every trim at a cut changed the crossfade's length.
+- A fade in or out is unchanged: its other end still stays on its audio through a trim.
+
 ### Music Report: Premiere projects too
 - **The Music Report reads a Premiere project (.prproj) as well as a Pro Tools session**, in PostBridge and in MusicReporter. CHOOSE SESSION OR PROJECT takes either; with an episode open, whichever of the two was saved last is read.
 - **The sequence with the most sound is read first.** When a project has more than one sequence with sound, a SEQUENCE menu names the one read and lets another be chosen; the title and date you typed stay.
