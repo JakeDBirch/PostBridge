@@ -3,7 +3,8 @@
 A Pro Tools session (or an AAF from it) becomes an XML for Premiere --
 aaf_workflow.py; a Premiere project becomes an AAF for Pro Tools --
 premiere_view.py.  This screen only asks which, or takes a dropped file
-and goes by what it is.
+and goes by what it is.  It also holds the check of a Pro Tools import
+against the AAF that was sent (main._pt_check_card).
 """
 
 import os
@@ -75,6 +76,10 @@ class SessionConverterMixin:
                      anchor="w").pack(fill="x")
             tk.Label(inner, text=desc, font=FB, bg=SURF, fg=SUB, anchor="w",
                      justify="left", wraplength=1150).pack(fill="x", pady=(4, 0))
+
+        # Did Pro Tools make what an AAF asked for?  Either direction's
+        # AAF, once it has been imported and the session saved.
+        self._pt_check_card(self.body)
 
         self._sc_status = tk.Label(
             self.body, font=FB, bg=BG, fg=SUB, anchor="w", justify="left",

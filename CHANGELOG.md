@@ -4,6 +4,10 @@
 
 ## December 14, 2026
 
+### The Pro Tools import check moves to Session Converter
+- **CHECK PRO TOOLS IMPORT is off the AAF EXPORTED screen** and is now a card on Session Converter, "Check a Pro Tools import".
+- It starts from the last AAF built, from a script or from a Premiere project, and names it. **CHOOSE AAF…** checks another; **CHOOSE SESSION…** names the session when it isn't found beside the AAF.
+
 ### Assembly: a crossfade rides with its cut again
 - Trimming either side of a crossfaded cut leaves the crossfade as it was, moved with the cut. Since December 10 its far end had stayed on the audio, so every trim at a cut changed the crossfade's length.
 - A fade in or out is unchanged: its other end still stays on its audio through a trim.

@@ -289,6 +289,7 @@ class PremiereAafMixin:
                 return
             msg = "Built {} ({} clips). Import it into Pro Tools.".format(
                 out, plan.clips)
-            self._ui(lambda: _done(msg, SUCCESS))
+            self._ui(lambda: (_done(msg, SUCCESS),
+                              self._pt_check_remember(out)))
 
         threading.Thread(target=_worker, daemon=True).start()

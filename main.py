@@ -11004,55 +11004,98 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
                               os.path.basename(self.out_path.get()),
                               self._export_renamed_from)).pack(pady=(8, 0))
         if fmt == "AAF":
-            self._pt_check_row(self.body, self.out_path.get())
+            # Session Converter's import check starts from this one.
+            self._pt_check_remember(self.out_path.get())
         tk.Frame(self.body, bg=BG, height=20).pack()
         nav = tk.Frame(self.body, bg=BG); nav.pack()
         self._btn(nav, "← BACK", self._step5).pack(side="left", padx=(0, 10))
         self._btn(nav, "START NEW EPISODE", self._reset).pack(side="left")
 
     # ── Did Pro Tools make what the AAF asked for? ────────────────────────────
-    def _pt_check_row(self, parent, aaf_path):
-        """A button that reads the Pro Tools session this AAF was imported
-        into and says whether every clip came in from the right file."""
-        tk.Frame(parent, bg=BG, height=16).pack()
-        row = tk.Frame(parent, bg=BG)
-        row.pack()
-        out = tk.Label(parent, text="After importing the AAF into Pro Tools, "
-                       "save the session, then check it here.",
-                       font=FB, bg=BG, fg=SUB, wraplength=760,
-                       justify="center")
-        # The path is read when a button is pressed: it follows the AAF
-        # if its folder is renamed while this screen is up.
+    # The check lives on the Session Converter screen (_pt_check_card).  It
+    # is about one AAF: the last one built here, until another is chosen.
+    def _pt_check_remember(self, aaf_path):
+        """An AAF was just built: the check starts from it."""
+        if aaf_path and aaf_path.lower().endswith(".aaf"):
+            self._prefs["last_aaf"] = os.path.normpath(aaf_path)
+            self._save_prefs()
+
+    def _pt_check_card(self, parent):
+        """Reads the Pro Tools session an AAF was imported into and says
+        whether every clip came in from the right file."""
+        var = self._pt_check_var = tk.StringVar(
+            value=self._prefs.get("last_aaf", ""))
+        card = tk.Frame(parent, bg=SURF, highlightbackground=BORDER,
+                        highlightthickness=1)
+        card.pack(fill="x", pady=(14, 0))
+        inner = tk.Frame(card, bg=SURF)
+        inner.pack(fill="x", padx=24, pady=18)
+        row = tk.Frame(inner, bg=SURF)
+        row.pack(side="right", padx=(20, 0))
+        tk.Label(inner, text="Check a Pro Tools import", font=FBT, bg=SURF,
+                 fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(inner, font=FB, bg=SURF, fg=SUB, anchor="w", justify="left",
+                 wraplength=900,
+                 text="After importing an AAF into Pro Tools, save the "
+                      "session, then check here that every clip came in from "
+                      "the file the AAF named.").pack(fill="x", pady=(4, 0))
+        which = tk.Label(inner, font=FB, bg=SURF, fg=SUB, anchor="w",
+                         justify="left", wraplength=900)
+        which.pack(fill="x", pady=(4, 0))
+        out = tk.Label(inner, font=FB, bg=SURF, fg=SUB, anchor="w",
+                       justify="left", wraplength=900)
+        out.pack(fill="x", pady=(4, 0))
+
+        def _named(*_a):
+            if which.winfo_exists():
+                which.config(text="AAF: {}".format(var.get())
+                             if var.get() else "No AAF chosen yet.")
+        var.trace_add("write", _named)
+        _named()
+
+        def _pick():
+            at = os.path.dirname(var.get())
+            p = filedialog.askopenfilename(
+                title="The AAF that was imported",
+                initialdir=at if os.path.isdir(at) else None,
+                filetypes=[("AAF", "*.aaf")])
+            if p:
+                var.set(os.path.normpath(p))
+                out.config(text="")
         self._btn(row, "CHECK PRO TOOLS IMPORT",
-                  lambda: self._pt_check_run(self.out_path.get(), out),
+                  lambda: self._pt_check_run(var.get(), out, var=var),
+                  small=True).pack(side="left", padx=(0, 8))
+        self._btn(row, "CHOOSE AAF…", _pick,
                   small=True).pack(side="left", padx=(0, 8))
         self._btn(row, "CHOOSE SESSION…",
-                  lambda: self._pt_check_choose(self.out_path.get(), out),
+                  lambda: self._pt_check_choose(var.get(), out, var=var),
                   small=True).pack(side="left")
-        out.pack(pady=(8, 0))
+        return out
 
-    def _pt_check_aaf(self, aaf_path):
-        """The AAF, wherever it is now: where it was exported, where a
+    def _pt_check_aaf(self, aaf_path, var=None):
+        """The AAF, wherever it is now: where it was built, where a
         renamed folder took it, or where the user says.  "" if given up."""
         import pt_check
-        if os.path.isfile(aaf_path):
+        var = var if var is not None else self.out_path
+        if aaf_path and os.path.isfile(aaf_path):
             return aaf_path
-        found = pt_check.relocate(aaf_path)
+        found = pt_check.relocate(aaf_path) if aaf_path else None
         if not (found and os.path.isfile(found)):
-            messagebox.showinfo(
-                "Find the AAF",
-                "The AAF is no longer at\n{}\n\nChoose where it is now."
-                .format(aaf_path))
+            if aaf_path:
+                messagebox.showinfo(
+                    "Find the AAF",
+                    "The AAF is no longer at\n{}\n\nChoose where it is now."
+                    .format(aaf_path))
             found = filedialog.askopenfilename(
-                title="The AAF that was exported",
+                title="The AAF that was imported",
                 filetypes=[("AAF", "*.aaf")])
         if found:
             found = os.path.normpath(found)
-            self.out_path.set(found)        # the export screen follows it
+            var.set(found)                  # the screen follows it
         return found or ""
 
-    def _pt_check_choose(self, aaf_path, out):
-        aaf_path = self._pt_check_aaf(aaf_path)
+    def _pt_check_choose(self, aaf_path, out, var=None):
+        aaf_path = self._pt_check_aaf(aaf_path, var)
         if not aaf_path:
             return
         ptx = filedialog.askopenfilename(
@@ -11060,9 +11103,9 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             initialdir=os.path.dirname(aaf_path) or None,
             filetypes=[("Pro Tools session", "*.ptx")])
         if ptx:
-            self._pt_check_run(aaf_path, out, ptx)
+            self._pt_check_run(aaf_path, out, ptx, var=var)
 
-    def _pt_check_run(self, aaf_path, out, ptx=None):
+    def _pt_check_run(self, aaf_path, out, ptx=None, var=None):
         """Run the check off the UI thread and write the answer into out."""
         import pt_check
         import ptx_reader
@@ -11071,7 +11114,7 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
             self._ui(lambda: out.winfo_exists() and
                      out.config(text=text, fg=colour))
 
-        aaf_path = self._pt_check_aaf(aaf_path)
+        aaf_path = self._pt_check_aaf(aaf_path, var)
         if not aaf_path:
             _show("The AAF wasn't found.", ERR)
             return

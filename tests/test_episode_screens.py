@@ -859,18 +859,19 @@ def test_the_export_is_named_after_the_episode(app, monkeypatch, project):
     assert not app._errors, "\n".join(app._errors)
 
 
-def test_export_screen_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
-    """The AAF export screen reads the Pro Tools session and says whether
-    the import came in right."""
+def test_session_converter_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
+    """Session Converter reads the Pro Tools session and says whether the
+    import of the last AAF built came in right."""
     import config
     import pt_check
     aaf = tmp_path / "cut.aaf"
     aaf.write_bytes(b"aaf")
+    monkeypatch.setattr(app, "_save_prefs", lambda: None)
+    app._pt_check_remember(str(aaf))
     app._clear()
-    app._pt_check_row(app.body, str(aaf))
+    out = app._pt_check_card(app.body)
     _pump(app, 3)
-    out = [w for w in app.body.winfo_children() if w.winfo_class() == "Label"][-1]
-    assert "save the session" in out.cget("text")
+    assert app._pt_check_var.get() == str(aaf)
 
     def _answer(needle):
         for _ in range(200):
@@ -911,11 +912,12 @@ def test_export_screen_checks_the_pro_tools_import(app, monkeypatch, tmp_path):
     moved = tmp_path / "ep_Titled"
     moved.mkdir()
     (moved / "cut.aaf").write_bytes(b"aaf")
-    app.out_path.set(str(tmp_path / "ep_" / "cut.aaf"))
+    var = app._pt_check_var
+    var.set(str(tmp_path / "ep_" / "cut.aaf"))
     out.config(text="")
-    app._pt_check_run(app.out_path.get(), out)
+    app._pt_check_run(var.get(), out, var=var)
     assert _answer("came in from the right files"), out.cget("text")
-    assert app.out_path.get() == str(moved / "cut.aaf")
+    assert var.get() == str(moved / "cut.aaf")
     assert not app._errors, "\n".join(app._errors)
 
 

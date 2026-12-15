@@ -371,6 +371,10 @@ Each source is declared with its own audio channel count, probed from the file. 
 
 ---
 
+### Check a Pro Tools import
+
+The third card on the Session Converter screen. After importing an AAF into Pro Tools, save the session, then press **CHECK PRO TOOLS IMPORT**: PostBridge reads the session file and says whether every clip came in from the file the AAF named. It starts from the last AAF built here; **CHOOSE AAF…** and **CHOOSE SESSION…** name another AAF or the session.
+
 ## Session Converter, the other way: Premiere → Pro Tools (Premiere → AAF)
 
 The way back: a sequence cut in Premiere, as an AAF Pro Tools opens. PostBridge reads the `.prproj` itself — nothing is exported from Premiere first, and the project is never written.
