@@ -1204,11 +1204,16 @@ class RefineMixin(object):
                  text="Checked against the transcript of the audio each pull "
                       "plays.  A line read in other words than the script's can "
                       "show here too.").pack(anchor="w", pady=(0, 4))
-        box = tk.Text(frame, height=min(8, 2 * len(found)), wrap="word", font=FB,
+        # The list takes whatever of the page is left, and scrolls past that.
+        frame.pack_configure(fill="both", expand=True)
+        box = tk.Text(frame, height=4, wrap="word", font=FB,
                       bg=SURF, fg=TEXT, relief="flat", padx=8, pady=6,
                       highlightthickness=1, highlightbackground=BORDER)
+        bar = tk.Scrollbar(frame, orient="vertical", command=box.yview)
+        box.config(yscrollcommand=bar.set)
         self._coverage_fill(box, found)
-        box.pack(fill="x")
+        bar.pack(side="right", fill="y")
+        box.pack(side="left", fill="both", expand=True)
         return frame
 
     def _refine_monolog_ready(self, fresh, takes_by_part):

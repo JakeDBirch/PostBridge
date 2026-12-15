@@ -521,6 +521,10 @@ def test_the_export_screen_lists_what_is_not_in_the_cut():
         box = next(w for w in frame.winfo_children() if isinstance(w, tk.Text))
         listed = box.get("1.0", "end")
         assert "#001" in listed and "expected to see him alive again" in listed
+        # The list takes the rest of the page, and scrolls.
+        assert int(frame.pack_info()["expand"]) and frame.pack_info()["fill"] == "both"
+        assert int(box.pack_info()["expand"]) and box.pack_info()["fill"] == "both"
+        assert any(isinstance(w, tk.Scrollbar) for w in frame.winfo_children())
         app._monolog = False
         assert app._coverage_panel(root) is None       # a script of pulls: nothing to say
     finally:
