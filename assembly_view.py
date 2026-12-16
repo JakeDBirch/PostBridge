@@ -150,6 +150,7 @@ WORD_HOLD_S = 0.3     # a script word stays lit this far into the pause after it
 SCRIPT_PT     = 12    # the script's text size to start with, in points ...
 SCRIPT_PT_MIN, SCRIPT_PT_MAX = 8, 36       # ... and how far it goes
 SCRIPT_MARGIN = 0.2   # each margin to start with, as a share of the pane
+VIEW_MARK_X = 8       # the bracket by the lines on the track, in from the text's edge
 SCRIPT_MIN_PX = 240   # the margins never squeeze the text narrower than this
 SCRIPT_HOLD_S = 4.0   # the script stops following this long after you scroll it
 SCRIPT_BAND = (0.12, 0.7)   # the lit word may sit anywhere in this band of
@@ -1181,7 +1182,18 @@ class AssemblyWindow(object):
         self.text = tk.Text(page, bg=BG, fg=TEXT, font=self._script_fonts["text"],
                             wrap="word", bd=0, highlightthickness=0, padx=24,
                             pady=14, spacing1=2, spacing3=8, cursor="xterm",
-                            insertwidth=0, yscrollcommand=sb.set, width=40)
+                            insertwidth=0, width=40)
+        # The bracket beside the lines the track is showing (_mark_view):
+        # its upright and its two ends, in the text's own left padding.
+        self._view_mark = [tk.Frame(self.text, bg=SUB) for _ in range(3)]
+        self._view_mark_idle = None
+
+        def _scrolled(a, b):
+            sb.set(a, b)
+            self._mark_view_soon()
+        self.text.config(yscrollcommand=_scrolled)
+        for w in self._view_mark:
+            w.bind("<MouseWheel>", self._wheel_to_script)
         page.pack(side="left", fill="both", expand=True)
         self._margin_lines = {}
         for side in ("left", "right"):
@@ -1358,6 +1370,7 @@ class AssemblyWindow(object):
         ("  line  ",    dict(bg=SURF2), "the pull selected"),
         ("word",        dict(bg=ACCENT), "the word being heard"),
         ("words",       dict(bg=_C_TXSEL), "your highlight"),
+        ("[",           dict(fg=SUB), "the lines on the track now"),
     )
 
     # ── The script's text size and margins ───────────────────────────────
@@ -1421,6 +1434,78 @@ class AssemblyWindow(object):
         self.text.event_generate("<MouseWheel>", delta=e.delta, state=e.state,
                                  rootx=e.x_root, rooty=e.y_root)
         return "break"
+
+    # ── Where the track is, in the script ────────────────────────────────
+    def _mark_view_soon(self):
+        """A scroll, a zoom and new words each move the bracket, often
+        several at once: place it once they have settled."""
+        if self._view_mark_idle is None and not self._closed:
+            self._view_mark_idle = self.win.after_idle(self._mark_view)
+
+    def _view_words(self):
+        """The script's text from the first word the track is showing to the
+        last, as two indexes; None with no line of the script on it.  In a
+        silence it is the word before it, or the pull's first."""
+        a, b = self.view0, self.view0 + self._span()
+        clips = self._clips_in(a, b)
+        if not clips:                    # the gap after a pull fills the view
+            c = self._clip(self._order_at(a))
+            clips = [c] if c is not None else []
+
+        def at(c, first):
+            rng = self.text.tag_ranges("b{}".format(c.order))
+            line = self._line(c.order)
+            if not rng or line is None:
+                return None              # no line for it in the script
+            if not line.kept:            # no word timings: all of it
+                return rng[0] if first else "{} - 1 chars".format(rng[-1])
+            if first:
+                j = max(0, bisect.bisect_right(line.kept_t0, a) - 1)
+                if line.kept[j].t1 <= a and j + 1 < len(line.kept) \
+                        and line.kept_t0[j + 1] < b:
+                    j += 1               # that one is over: the next is on show
+                return "{} + {} chars".format(rng[0], line.kept[j].cs)
+            j = max(0, bisect.bisect_left(line.kept_t0, b) - 1)
+            return "{} + {} chars".format(rng[0], max(line.kept[j].cs,
+                                                      line.kept[j].ce - 1))
+        lo = next(filter(None, (at(c, True) for c in clips)), None)
+        hi = next(filter(None, (at(c, False) for c in reversed(clips))), None)
+        return None if lo is None or hi is None else (lo, hi)
+
+    def _mark_view(self):
+        """The bracket in the script's left margin, beside the lines the
+        track is showing.  Where they run on past the top or bottom of the
+        pane it runs to the edge, with no end to it there."""
+        self._view_mark_idle = None
+        if self._closed:
+            return
+        t = self.text
+        ends = self._view_words() if self.view == "cut" else None
+        h = t.winfo_height()
+        box = None
+        if ends is not None and h > 1:
+            try:
+                top, bot = "@0,0", "@{},{}".format(t.winfo_width(), h)
+                if t.compare(ends[1], ">=", top) and t.compare(ends[0], "<=", bot):
+                    a, b = t.bbox(ends[0]), t.bbox(ends[1])
+                    box = (a[1] if a else 0, b[1] + b[3] if b else h,
+                           a is not None, b is not None)
+            except tk.TclError:
+                pass
+        bar, cap_a, cap_b = self._view_mark
+        if box is None:
+            for w in self._view_mark:
+                w.place_forget()
+            return
+        y0, y1 = max(0, box[0]), min(h, box[1])
+        bar.place(x=VIEW_MARK_X, y=y0, width=2, height=max(2, y1 - y0),
+                  bordermode="outside")    # from the edge, not its padding
+        for cap, y, shown in ((cap_a, y0, box[2]), (cap_b, y1 - 2, box[3])):
+            if shown:
+                cap.place(x=VIEW_MARK_X, y=y, width=7, height=2,
+                          bordermode="outside")
+            else:
+                cap.place_forget()
 
     def _keep_script_text(self):
         prefs = self._layout_prefs()
@@ -2903,6 +2988,7 @@ class AssemblyWindow(object):
         self._tx_render_after = None
         if self._closed:
             return
+        self._mark_view_soon()
         if self._tdrag is not None:
             self._tx_render_after = self.win.after(300, self._tx_render_now)
             return
@@ -4029,6 +4115,7 @@ class AssemblyWindow(object):
         self._light_word()
         self._light_script_word()
         self._draw_overview()
+        self._mark_view_soon()
 
     # ── Fades on the track ───────────────────────────────────────────────
     def _fade_marks(self, c):
@@ -6597,6 +6684,7 @@ class AssemblyWindow(object):
             self.cv.focus_set()
             self.redraw()
             self._update_status()
+        self._mark_view_soon()
         self._show_monitor()
 
     def _src_edited(self, order, segs, **accept_kw):
@@ -6931,6 +7019,7 @@ class AssemblyWindow(object):
         self._show_monitor()
         self._tx_shape = None            # every line, drawn afresh
         self._render_script()
+        self._mark_view_soon()
         self._paint_tx_sel()
         self._light_script_word()
         self.status.config(fg=SUB, text=(

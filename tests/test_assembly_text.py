@@ -1015,3 +1015,72 @@ def test_alt_s_shows_the_script_only_and_back(view):
     win.toggle_script_only()
     assert not assembly_view._MONITOR["script_only"]
     assert _all_text(win) == before
+
+
+# ── The bracket beside the lines the track is showing ────────────────────
+def _show(app, win, a, b):
+    """The track showing a-b s of the cut."""
+    win.pps = max(1, win.cv.winfo_width()) / float(b - a)
+    win.view0 = a
+    win.redraw()
+    app.update()
+    ends = win._view_words()
+    return ends and win.text.get(ends[0], ends[1] + " + 1 chars")
+
+
+def _bracket(win):
+    """(top, bottom, top end shown, bottom end shown), or None."""
+    bar, a, b = win._view_mark
+    if not bar.winfo_ismapped():
+        return None
+    return (bar.winfo_y(), bar.winfo_y() + bar.winfo_height(),
+            bool(a.winfo_ismapped()), bool(b.winfo_ismapped()))
+
+
+def test_the_words_on_the_track_are_found_in_the_script(view):
+    app, win = view
+    # Pull 1 is 0-4 s, pull 2 4.5-6.5 s, pull 3 (no words) 7-9 s.
+    assert _show(app, win, 0.6, 1.5) == "walked the ridge"
+    assert _show(app, win, 1.75, 1.95) == "ridge"         # in a pause
+    assert _show(app, win, 4.1, 4.4) == "dawn."           # between pulls
+    text = _show(app, win, 2.7, 5.0)
+    assert text.startswith("dawn.") and text.endswith("Nothing")
+    assert _show(app, win, 7.2, 8.0) == "The last line of the script."
+
+
+def test_the_bracket_is_beside_those_lines_and_follows_a_scroll(view):
+    app, win = view
+    t = win.text
+    _show(app, win, 4.6, 6.0)
+    t.yview("1.0")
+    app.update()
+    box = t.bbox("b2.first")
+    assert _bracket(win) == (box[1], box[1] + box[3], True, True)
+    assert win._view_mark[1].winfo_x() + 7 < t.bbox("b2.first")[0]    # clear of it
+    _show(app, win, 0.0, 6.0)                             # out: down from pull 1
+    top = t.bbox("b1.first")[1]
+    assert _bracket(win) == (top, box[1] + box[3], True, True)
+    # Too much text for the pane: open at the edge it runs past, and put
+    # away when none of it is on show.
+    win.set_script_size(36)
+    t.config(state="normal")
+    t.insert("end", "more\n" * 80)
+    t.config(state="disabled")
+    t.yview("b2.first")
+    app.update()
+    got = _bracket(win)
+    assert got[0] == 0 and got[2] is False and got[3] is True
+    t.yview("end")
+    app.update()
+    assert _bracket(win) is None
+
+
+def test_the_bracket_is_put_away_in_the_source_view(view):
+    app, win = view
+    _show(app, win, 0.0, 6.0)
+    assert _bracket(win) is not None
+    win.view = "source"
+    win._mark_view()
+    app.update()
+    assert _bracket(win) is None
+    win.view = "cut"

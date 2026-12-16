@@ -4,6 +4,9 @@
 
 ## December 16, 2026
 
+### Assembly: the script shows where the track is
+- **A bracket in the script's left margin marks the lines the track is showing.** Zoom in and it closes to a line or two; zoom out or scroll and it follows. Where those lines run past the top or bottom of the pane, the bracket runs to the edge and is left open there. It is put away while the source view is open.
+
 ### Assembly: a fade keeps its length when its edge moves
 - **Dragging an edge no longer changes its fade in or out.** The fade goes with the edge at the length it was, as a crossfade already did. To change a fade's length, drag its handle along the top of the region.
 - **A fade you set yourself is no longer lost on a long drag.** One whose edge moved more than a quarter of a second went back to the default; it now goes with the edge however far it is trimmed, rolled (Shift) or slipped.
