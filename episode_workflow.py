@@ -6,6 +6,7 @@ Mixed into main.App beside the AAF and Pull Quotes mixins; relies on the
 App helpers (_btn, _section, _scroll_frame, _clear, _ui, _mark_saved) and
 on episode.py for everything that is not a widget.
 """
+import copy
 import json
 import os
 import re
@@ -361,7 +362,8 @@ class EpisodeWorkflowMixin:
                 return bool(self._pq_save_episode_project(prompt_path=False))
             if stage == EP.STAGE_AAF:
                 data = self._aaf_build_setup_data()
-                ep.setdefault("links", {})["aaf"] = EP.rel(ep, self._aaf_path)
+                ep.setdefault("links", {}).update(
+                    aaf=EP.rel(ep, self._aaf_path), converter="aaf")
                 self._ep_absorb_aaf(data)
             else:
                 data = self._build_full_session_data()
@@ -611,7 +613,7 @@ class EpisodeWorkflowMixin:
         links = ep.get("links", {})
         gd = links.get("gdoc") or {}
         return (len(EP.pq_session_list(ep)), links.get("script"), links.get("aaf"),
-                links.get("prproj"),
+                links.get("prproj"), links.get("converter"),
                 gd.get("id"), gd.get("name"), gd.get("tab_name"),
                 self._ep_script_state()
                 if links.get("script") or gd.get("id") else None)
@@ -631,23 +633,35 @@ class EpisodeWorkflowMixin:
              os.path.basename(links.get("script") or "")
              or "choose the script when you open it",
              self._ep_launch_s2s),
-            ("AAF → XML",
-             os.path.basename(links.get("aaf") or "")
-             or "choose the Pro Tools session when you open it",
-             self._ep_launch_aaf),
-            ("PREMIERE → AAF",
-             os.path.basename(links.get("prproj") or "")
-             or "the episode's Premiere project, back to Pro Tools",
-             self._ep_launch_premiere),
+            ("SESSION CONVERTER",
+             self._ep_converter_note(self._ep_converter_way()),
+             self._ep_launch_converter),
+            ("APM REPORT",
+             "the APM tracks on the session or project saved last, as rows "
+             "for APM's sheet",
+             self._ep_launch_music),
         ]
         for label, note, cmd in rows:
             r = tk.Frame(body, bg=SURF)
             r.pack(fill="x", pady=2)
             b = self._btn(r, label, cmd, small=True, width=18)
             b.pack(side="left")
-            if cmd == self._ep_launch_aaf:
-                self._ep_aaf_btn = b      # says "opening" while the AAF is read
             tk.Label(r, text=note, font=FB, bg=SURF, fg=SUB).pack(side="left", padx=(12, 0))
+            if cmd == self._ep_launch_converter:
+                self._ep_aaf_btn = b      # says "opening" while it is read
+                way = self._ep_converter_way()
+                if way:
+                    self._btn(r, "CHOOSE ANOTHER\u2026", self._ep_choose_converter,
+                              small=True).pack(side="left", padx=(12, 0))
+                    # The episode has been the other way too: that file is
+                    # a click away, as it was left.
+                    back, go = (("prproj", self._ep_launch_premiere) if way == "aaf"
+                                else ("aaf", self._ep_launch_aaf))
+                    if links.get(back):
+                        tk.Label(r, text=self._ep_converter_note(back), font=FB,
+                                 bg=SURF, fg=SUB).pack(side="left", padx=(28, 0))
+                        self._btn(r, "OPEN", go, small=True
+                                  ).pack(side="left", padx=(12, 0))
             if cmd == self._ep_launch_s2s:
                 # The script can live in Google Docs: link it once, then
                 # every launch fetches the latest text and checks it.
@@ -1989,17 +2003,101 @@ class EpisodeWorkflowMixin:
                         out.add(os.path.normcase(p))
         return out
 
+    # -- Session Converter: one button, and the file says which way --------
+    # links["aaf"] is the Pro Tools session (or AAF) last sent to Premiere,
+    # links["prproj"] the Premiere project last sent to Pro Tools, and
+    # links["converter"] which of the two was opened last.
+
+    def _ep_converter_way(self):
+        """"aaf" or "prproj", whichever link the button opens; None before
+        either has been chosen."""
+        links = self._ep.get("links", {})
+        last = links.get("converter")
+        if last in ("aaf", "prproj") and links.get(last):
+            return last
+        return next((k for k in ("aaf", "prproj") if links.get(k)), None)
+
+    def _ep_converter_note(self, way):
+        if not way:
+            return ("choose a Pro Tools session (or AAF) or a Premiere project: "
+                    "it becomes the other")
+        return "{}   →   {}".format(
+            os.path.basename(self._ep["links"][way]),
+            "XML for Premiere" if way == "aaf" else "AAF for Pro Tools")
+
+    def _ep_converter_used(self, way, path=None):
+        """Remember what was opened, and that it was the last."""
+        ep = self._ep
+        links = ep.setdefault("links", {})
+        now = {"converter": way}
+        if path:
+            now[way] = EP.rel(ep, path)
+        if any(links.get(k) != v for k, v in now.items()):
+            links.update(now)
+            EP.save(ep)
+
+    def _ep_launch_converter(self):
+        ep = self._ep
+        way = self._ep_converter_way()
+        linked = EP.absp(ep, ep["links"][way]) if way else None
+        if linked and os.path.isfile(linked):
+            (self._ep_launch_aaf if way == "aaf" else self._ep_launch_premiere)()
+        else:
+            self._ep_choose_converter()
+
+    def _ep_choose_converter(self):
+        """Choose what to convert.  What it is decides the rest."""
+        import music_report
+        from session_converter_view import FILE_TYPES, direction_of
+        if not self._ep_ready():
+            return
+        ep = self._ep
+        way = self._ep_converter_way()
+        start = EP.absp(ep, ep["links"][way]) if way else None
+        if not (start and os.path.isfile(start)):
+            start = music_report.find_session(ep["root"])
+        path = filedialog.askopenfilename(
+            title="Convert a Pro Tools session, an AAF or a Premiere project",
+            initialdir=os.path.dirname(start) if start else ep["root"],
+            initialfile=os.path.basename(start) if start else "",
+            filetypes=FILE_TYPES)
+        if not path:
+            return
+        path = os.path.normpath(path)
+        kind = direction_of(path)
+        if kind == "aaf":
+            self._premiere_aaf(path, from_episode=True)
+        elif kind == "xml":
+            self._ep_launch_aaf(path)
+        else:
+            messagebox.showerror(
+                "Session Converter",
+                "{} is not a Pro Tools session, an AAF or a Premiere "
+                "project.".format(os.path.basename(path)))
+
     def _ep_launch_premiere(self):
         if self._ep_ready():
             self._premiere_aaf(from_episode=True)
 
-    def _ep_launch_aaf(self):
+    def _ep_launch_music(self):
+        self._music_report(from_episode=True)
+
+    def _ep_launch_aaf(self, chosen=None):
+        """Pro Tools -> Premiere on the episode's session: as it was left, or
+        pre-filled from the sources.  *chosen*: a file just picked.  One that
+        isn't the session the saved setup is for opens with that setup kept,
+        as REIMPORT does."""
         if not self._ep_ready():
             return
         ep = self._ep
         links = ep.setdefault("links", {})
+        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == \
+            os.path.normcase(os.path.abspath(b))
         saved = EP.get_stage(ep, EP.STAGE_AAF)
-        if saved and os.path.isfile(saved.get("aaf") or ""):
+        was = (saved or {}).get("aaf") or ""
+        linked = EP.absp(ep, links.get("aaf"))
+        aaf = chosen or (linked if linked and os.path.isfile(linked) else None)
+        if saved and os.path.isfile(was) and (aaf is None or same(aaf, was)):
             # A setup saved before each microphone of a call got its own
             # camera has every camera on every microphone: put that right.
             from parsers import give_each_mic_its_camera
@@ -2008,15 +2106,15 @@ class EpisodeWorkflowMixin:
                 print("AAF setup: {} source(s) of a shared call now use their "
                       "own camera instead of every camera of the call.".format(
                           len(_fixed)))
+            self._ep_converter_used("aaf", was)
             self._open_session_data(saved)
             return
-        aaf = EP.absp(ep, links.get("aaf"))
-        if not (aaf and os.path.isfile(aaf)):
+        if not aaf:
             # The episode's own Pro Tools session is what gets read: the
             # dialog opens on the one saved last.
             from aaf_workflow import PT_SOURCE_TYPES
             import music_report
-            ptx = music_report.find_session(ep["root"])
+            ptx = music_report.find_session(ep["root"], kinds=(".ptx",))
             aaf = filedialog.askopenfilename(
                 title="Open the Pro Tools session (or an AAF)",
                 initialdir=os.path.dirname(ptx) if ptx else ep["root"],
@@ -2025,12 +2123,12 @@ class EpisodeWorkflowMixin:
             if not aaf:
                 return
             aaf = os.path.normpath(aaf)
-            links["aaf"] = EP.rel(ep, aaf)
-            EP.save(ep)
-        self._ep_open_aaf(aaf)
+        self._ep_open_aaf(aaf, keep=saved)
 
-    def _ep_open_aaf(self, aaf):
+    def _ep_open_aaf(self, aaf, keep=None):
         """Pre-fill the setup from the sources and open Step 2 on *aaf*.
+        *keep*: the setup saved for another session of this episode, which
+        wins wherever it has something to say.
 
         Both need the AAF read, and a large Pro Tools export takes a couple
         of seconds to read -- long enough for a frozen window to look hung.
@@ -2063,12 +2161,49 @@ class EpisodeWorkflowMixin:
                     btn.config(text=label)
                 except tk.TclError:
                     return
-            self._pending_aaf_setup = self._ep_aaf_setup_for(aaf)
+            setup = self._ep_aaf_setup_for(aaf)
+            if keep:
+                setup = self._ep_aaf_setup_over(setup, keep)
+                # Its tracks may differ: ask, with the ones in use ticked.
+                from parsers import is_pt_session
+                self._aaf_pt_ask = is_pt_session(aaf)
+            self._pending_aaf_setup = setup
             self._pending_aaf_saved_path = None
             self._pending_mark_saved = False
+            before = getattr(self, "_aaf_data", None)
             self._aaf_load(aaf)
+            # Linked once it has opened: a file that couldn't be read, or
+            # whose tracks were cancelled, leaves the episode as it was.
+            if getattr(self, "_aaf_data", None) is not before:
+                self._ep_converter_used("aaf", aaf)
 
         threading.Thread(target=_read, daemon=True).start()
+
+    @staticmethod
+    def _ep_aaf_setup_over(fresh, saved):
+        """*saved*, a setup made on another session of the episode, laid over
+        *fresh*, the one worked out for the session being opened: every
+        source the saved one knows keeps its cameras and sync, and a source
+        new to this session keeps what was worked out for it."""
+        saved = copy.deepcopy(saved)
+        out = dict(fresh)
+        for k, v in saved.items():
+            was = fresh.get(k)
+            if isinstance(v, dict) and isinstance(was, dict):
+                out[k] = {**was, **v}
+            elif k in ("video_paths", "audio_paths"):
+                out[k] = list(v) + [p for p in was or [] if p not in v]
+            else:
+                out[k] = v
+        # One camera now where the fresh setup had guessed several.
+        for b in saved.get("assignments") or {}:
+            for k in ("slot_counts", "extra_assignments"):
+                if b not in (saved.get(k) or {}):
+                    (out.get(k) or {}).pop(b, None)
+        out["aaf"] = fresh["aaf"]
+        from parsers import give_each_mic_its_camera
+        give_each_mic_its_camera(out)
+        return out
 
     def _ep_aaf_setup_for(self, aaf_path):
         """An AAF setup built from the sources: each Pro Tools source (a clip

@@ -4,6 +4,11 @@
 
 ## December 16, 2026
 
+### Stages: one Session Converter button, and the APM report
+- **AAF → XML and PREMIERE → AAF are one button, SESSION CONVERTER.** Choose a Pro Tools session (or an AAF) and it goes to Premiere as an XML; choose a Premiere project and it goes to Pro Tools as an AAF. The button then opens the last one used, as it was left. **CHOOSE ANOTHER…** takes a different file, and when an episode has been both ways the other file has its own **OPEN** on the row.
+- **Choosing another session of an episode keeps its setup**: cameras, syncs and tracks carry over, as with REIMPORT. A source new to that session is filled in from the episode.
+- **APM REPORT** is on the Stages panel too. It reads the episode's Pro Tools session or Premiere project, whichever was saved last, and Back returns to the episode.
+
 ### Assembly: the script shows where the track is
 - **A bracket in the script's left margin marks the lines the track is showing.** Zoom in and it closes to a line or two; zoom out or scroll and it follows. Where those lines run past the top or bottom of the pane, the bracket runs to the edge and is left open there. It is put away while the source view is open.
 

@@ -171,11 +171,8 @@ class PremiereAafMixin:
         if ep:
             # The episode remembers its project, as it does its session.
             import episode as EP
-            if EP.inside(ep, path):
-                r = EP.rel(ep, path)
-                if ep.setdefault("links", {}).get("prproj") != r:
-                    ep["links"]["prproj"] = r
-                    EP.save(ep)
+            if self._pa_from_ep or EP.inside(ep, path):
+                self._ep_converter_used("prproj", path)
         live = [s for s in project.sequences if s.audio_clips()]
         menu = self._pa_seq_menu["menu"]
         menu.delete(0, "end")

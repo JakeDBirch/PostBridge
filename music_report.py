@@ -194,10 +194,10 @@ def today():
 
 
 # ── Which files ────────────────────────────────────────────────────────────
-def find_session(folder):
+def find_session(folder, kinds=(".ptx", ".prproj")):
     """What to report under a folder: the Pro Tools session or Premiere
     project saved last, with backups, auto-saves and templates left out.
-    None if there is neither."""
+    None if there is neither.  `kinds` narrows it to one of the two."""
     best = None
     for root, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs
@@ -208,7 +208,7 @@ def find_session(folder):
             dirs[:] = []
         for fn in files:
             low = fn.lower()
-            if fn.startswith(".") or not low.endswith((".ptx", ".prproj")):
+            if fn.startswith(".") or not low.endswith(tuple(kinds)):
                 continue
             if low.endswith(".prproj") and "template" in low:
                 continue

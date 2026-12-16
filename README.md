@@ -101,8 +101,10 @@ The **STAGES** card opens each workflow already linked:
 
 - **Pull Quotes** opens the episode's interview sessions, with **← EPISODE** to return. **+ FROM EPISODE SOURCE** lists the recordings the episode knows that have no session yet, each with a suggested token, so a session is one click rather than a file dialog. Saving a session puts it in the episode file and registers its token and recordings as a source (or updates the source that already owns those recordings).
 - **Script → Session** asks for the script the first time, then opens Step 2 with every source's recordings and cameras in the pool, assigned to the source's token where the script uses it. Narrator recordings — sources with no token and no transcript — open assigned to `VO: <part>` when the script narrates a single part, and to whichever part they were given last time once that has been saved. Saving writes the pool's assignments back: a camera assigned to a token joins that token's source, a recording assigned to a token gives its source the token, and a `VO:` assignment is remembered on the source as its narrated part. The whole reconcile is saved in the episode file and reopens from there next time.
-- **AAF → XML** asks for the AAF the first time, then opens Step 2 with the video pool, the per-source camera assignments and slot counts, each source's reference audio and the stereo mix already in place — only SYNC remains. Saving writes the setup into the episode file, and each source's cameras, sync (offset, state, lock, drift) and track row with the source. A later AAF export of the same session — a re-cut, or a fresh file on another machine — opens with those syncs in place, as long as the same camera and recording are still in play.
-- **Premiere → AAF** reads the episode's Premiere project (the newest under the folder the first time, remembered after) and sends a sequence's audio back to Pro Tools. See *Workflow 5*.
+- **Session Converter** asks for a file the first time, and the file decides the direction. After that the button opens the last one used; **CHOOSE ANOTHER…** takes a different file, and an episode that has gone both ways keeps the other file on the row with its own **OPEN**.
+  - **A Pro Tools session or AAF** becomes an XML for Premiere. It opens Step 2 with the video pool, the per-source camera assignments and slot counts, each source's reference audio and the stereo mix already in place — only SYNC remains. Saving writes the setup into the episode file, and each source's cameras, sync (offset, state, lock, drift) and track row with the source. A later AAF export of the same session — a re-cut, or a fresh file on another machine — opens with those syncs in place, as long as the same camera and recording are still in play.
+  - **A Premiere project** becomes an AAF of a sequence's audio for Pro Tools. See *Session Converter, the other way*.
+- **APM Report** opens the Music Report on the episode's Pro Tools session or Premiere project, whichever was saved last. Back returns to the episode.
 
 ### One file
 
@@ -305,7 +307,7 @@ Choose **AAF** or **XML** and where to save it, then export. The sequence takes 
 
 ## Workflow 4: Session Converter
 
-One tile on the home page for both directions between Pro Tools and Premiere. It asks which way — **Pro Tools → Premiere** (AAF → XML, below) or **Premiere → Pro Tools** (Premiere → AAF, the section after) — or takes a dropped `.ptx`, `.aaf` or `.prproj` and goes by what the file is. In an episode, each direction keeps its own row under Stages.
+One tile on the home page for both directions between Pro Tools and Premiere. It asks which way — **Pro Tools → Premiere** (AAF → XML, below) or **Premiere → Pro Tools** (Premiere → AAF, the section after) — or takes a dropped `.ptx`, `.aaf` or `.prproj` and goes by what the file is. In an episode, the **SESSION CONVERTER** button under Stages does the same: the file chosen decides the direction.
 
 ### Pro Tools → Premiere (AAF → XML)
 

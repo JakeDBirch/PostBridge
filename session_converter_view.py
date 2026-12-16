@@ -22,6 +22,10 @@ from config import *
 
 PT_KINDS = (".ptx", ".aaf")
 PREMIERE_KINDS = (".prproj",)
+FILE_TYPES = [("Pro Tools session, AAF or Premiere project",
+               "*.ptx *.aaf *.prproj"),
+              ("Pro Tools session", "*.ptx"), ("AAF", "*.aaf"),
+              ("Premiere project", "*.prproj"), ("All", "*.*")]
 
 
 def direction_of(path):

@@ -20,10 +20,12 @@ import music_report
 
 class MusicReportMixin:
 
-    def _music_report(self, ptx=None):
+    def _music_report(self, ptx=None, from_episode=False):
         """The screen.  `ptx` is a Pro Tools session or a Premiere project.
         With none given, the open episode's newest
-        one is read; with no episode either, the user chooses."""
+        one is read; with no episode either, the user chooses.
+        `from_episode`: opened from the project's STAGES, and Back returns
+        there."""
         self._clear()
         self._mr_report = None
         self._mr_ptx = ptx or ""
@@ -34,7 +36,9 @@ class MusicReportMixin:
         # go back to and puts its own name up.
         alone = getattr(self, "_mr_standalone", False)
         if not alone:
-            self._btn(hdr, "← Back", self._home, small=True).pack(side="left")
+            self._btn(hdr, "← Back",
+                      self._ep_view if from_episode else self._home,
+                      small=True).pack(side="left")
         tk.Label(hdr, text=getattr(self, "_mr_heading", "Music Report"),
                  font=FBT, bg=BG, fg=TEXT).pack(
                      side="left", padx=0 if alone else 20)
