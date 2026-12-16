@@ -4,6 +4,10 @@
 
 ## December 16, 2026
 
+### Assembly: a fade keeps its length when its edge moves
+- **Dragging an edge no longer changes its fade in or out.** The fade goes with the edge at the length it was, as a crossfade already did. To change a fade's length, drag its handle along the top of the region.
+- **A fade you set yourself is no longer lost on a long drag.** One whose edge moved more than a quarter of a second went back to the default; it now goes with the edge however far it is trimmed, rolled (Shift) or slipped.
+
 ### Assembly: margins and text size for the script
 - **The script has a margin on each side**, a fifth of the pane to start with. Drag the line at either edge of the text to set that side; double-click a line to put both back. They keep their proportion as the window changes width, and give way in a pane too narrow for them.
 - **The script's text size can be changed**: Ctrl+wheel over the script, Ctrl+Shift+. and Ctrl+Shift+, or the View menu, from 8 to 36 pt. Headings and speaker names change with it.

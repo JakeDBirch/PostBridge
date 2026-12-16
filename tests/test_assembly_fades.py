@@ -574,7 +574,7 @@ def test_a_highlighted_fade_is_as_long_as_the_highlight(view):  # noqa: F811
     assert _fade_of(app, 1, "out") == [pytest.approx(1.8)]
 
 
-# ── A trim holds the fade's other end on its audio ───────────────────────────
+# ── A fade rides with its edge ───────────────────────────────────────────────
 
 CTRL = 0x0004                                 # places an edge freely: no snap
 
@@ -596,35 +596,52 @@ def _fades(app, order):
                   for m in _res(app, order).get("fades", ()))
 
 
-def test_trimming_an_edge_in_shortens_its_fade_and_out_lengthens_it(view):  # noqa: F811
+def test_a_fade_keeps_its_length_however_far_its_edge_is_trimmed(view):  # noqa: F811
     app, win = view
-    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)   # ends at 13.5 s
+    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)
+    engines.set_edge_fade(_res(app, 1), "in", 10.0, 0.3)
     win.refresh()
     win.restore_view(100.0, 0.0, 0.0)
     win.redraw()
     depth = len(app._s4_undo_stack)
-    _trim(win, 1, 0, "out", -0.2)
-    assert _res(app, 1)["segments"][0][1] == pytest.approx(13.8)
-    assert _fades(app, 1) == [("out", pytest.approx(13.8), pytest.approx(0.3))]
+    _trim(win, 1, 0, "out", -0.9)               # past where the fade began
+    assert _res(app, 1)["segments"][0][1] == pytest.approx(13.1)
+    assert ("out", pytest.approx(13.1), 0.5) in _fades(app, 1)
     assert len(app._s4_undo_stack) == depth + 1             # one step
-    _trim(win, 1, 0, "out", 0.1)                            # and back out
-    assert _fades(app, 1) == [("out", pytest.approx(13.9), pytest.approx(0.4))]
-    # The fade in at the other end, the same way round.
-    engines.set_edge_fade(_res(app, 1), "in", 10.0, 0.5)    # ends at 10.5 s
-    win.refresh()
-    _trim(win, 1, 0, "in", 0.2)
-    assert ("in", pytest.approx(10.2), pytest.approx(0.3)) in _fades(app, 1)
+    _trim(win, 1, 0, "out", 0.4)
+    _trim(win, 1, 0, "in", 0.6)
+    assert _fades(app, 1) == [("in", pytest.approx(10.6), 0.3),
+                              ("out", pytest.approx(13.5), 0.5)]
 
 
-def test_an_edge_trimmed_past_its_fade_is_back_on_the_default(view):  # noqa: F811
+def test_a_rolled_cut_and_a_slipped_region_take_their_fades(view):  # noqa: F811
     app, win = view
-    engines.set_edge_fade(_res(app, 1), "out", 14.0, 0.5)
+    r = _res(app, 1)
+    r["segments"] = [(10.0, 11.0), (12.0, 14.0)]
+    engines.set_edge_fade(r, "out", 11.0, 0.2)
+    engines.set_edge_fade(r, "in", 12.0, 0.1)
     win.refresh()
     win.restore_view(100.0, 0.0, 0.0)
     win.redraw()
-    _trim(win, 1, 0, "out", -0.7)
-    assert _res(app, 1)["segments"][0][1] == pytest.approx(13.3)
-    assert _fades(app, 1) == []
+    _y0, y1 = win._track_box()
+    y, x = y1 - 10, win._x(1.0) + 3
+    win._on_track_press(_Ev(x, y, 0x0001))
+    win._on_track_drag(_Ev(x + 50, y, CTRL))
+    assert win._clip(1).shapes[0][1] == ("x", pytest.approx(0.05), pytest.approx(0.1))
+    win._on_track_release(_Ev(x + 50, y, CTRL))
+    assert _res(app, 1)["segments"][1][0] == pytest.approx(12.5)
+    assert _fades(app, 1) == [("in", pytest.approx(12.5), 0.1),
+                              ("out", pytest.approx(11.5), 0.2)]
+    # Slipped: pull 2, into the half second in front of it.
+    engines.set_edge_fade(_res(app, 2), "in", 20.0, 0.1)
+    win.refresh()
+    c = win._clip(2)
+    x = win._x((c.start + c.end) / 2.0)
+    win._on_track_press(_Ev(x, y, 0x0001))
+    win._on_track_drag(_Ev(x - 40, y, CTRL))
+    win._on_track_release(_Ev(x - 40, y, CTRL))
+    assert _res(app, 2)["segments"][0][0] == pytest.approx(19.6)
+    assert _fades(app, 2) == [("in", pytest.approx(19.6), 0.1)]
 
 
 def test_an_edge_with_no_fade_gets_none_from_a_trim(view):  # noqa: F811
@@ -679,8 +696,8 @@ def test_the_fade_follows_the_edge_while_it_is_dragged(view):  # noqa: F811
     _y0, y1 = win._track_box()
     x = win._x(4.0) - 2
     win._on_track_press(_Ev(x, y1 - 10))
-    win._on_track_drag(_Ev(x - 20, y1 - 10, CTRL))
-    assert win._clip(1).shapes[0][1] == ("f", pytest.approx(0.3))
+    win._on_track_drag(_Ev(x - 60, y1 - 10, CTRL))
+    assert win._clip(1).shapes[0][1] == ("f", pytest.approx(0.5))
     assert _fades(app, 1) == [("out", 14.0, 0.5)]           # nothing kept yet
     win._on_track_release(_Ev(x, y1 - 10, CTRL))
 

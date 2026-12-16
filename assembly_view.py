@@ -55,10 +55,8 @@ AAF:
     snaps to where speech starts and stops, and to the playhead, as in the
     waveform editor (the ticks on the track); Ctrl places it freely.  An
     edge is taken up to EDGE_PX inside its region, and the pointer says
-    which side of a boundary that is.  A fade's far end stays on its audio
-    through a trim (_fade_pin): the fade grows as the edge opens out and
-    shrinks as it comes in, and past that end the edge takes the default.
-    A crossfade doesn't: it rides with its cut at the length it was;
+    which side of a boundary that is.  A fade, or a crossfade, rides with
+    its edge at the length it was (_riding_fades);
   * hold Shift and nothing after the edit moves.  Shift-drag a boundary
     where two regions butt -- either side of it -- or the silence between
     two, to roll it: the out before and the in after move together by the
@@ -1729,10 +1727,8 @@ class AssemblyWindow(object):
             "double-click = show the surrounding audio).  Edge: trim, into "
             "the dimmed audio too -- the pointer shows which side of a "
             "boundary it has, and Shift takes both (the double arrow).  "
-            "A fade in or out keeps its other end on its audio through a "
-            "trim: open the edge out and the fade is longer, trim past it "
-            "and the edge is back on the default.  A crossfade rides with "
-            "its cut.  "
+            "A fade or crossfade goes with its edge at the length it is; "
+            "drag its handle along the top to change that.  "
             "Dimmed: click to listen from there, "
             "drag a cut to move both its edges, double-click it to bring "
             "it back.  Gap: drag to "
@@ -5060,8 +5056,6 @@ class AssemblyWindow(object):
                 if across is not None:
                     rc, rk = (across if kind == "out" else (c, k))
                     self._drag["hold"] = self._space(rc.order, rk)
-            self._drag["pin"] = self._fade_pin(
-                c, k, kind, self._drag.get("hold") is not None)
             self.select(c.order)
             return
         if kind == "select":
@@ -5191,7 +5185,8 @@ class AssemblyWindow(object):
             self._sync_region_range()
         elif mode == "roll":
             d["value"] = self._rolled(d, dt)
-            self._layout({o: {"segments": s} for o, s in d["value"].items()})
+            self._layout(self._with_riding_fades(
+                d, {o: {"segments": s} for o, s in d["value"].items()}))
         else:
             d["value"] = self._trimmed(d, dt)
             self._layout(self._trim_overrides(d))
@@ -5300,7 +5295,7 @@ class AssemblyWindow(object):
         over = {d["order"]: {"segments": segs, "seg_gaps": gaps}}
         for o, v in after_pulls.items():
             over.setdefault(o, {}).update({"gap_after_s": v, "gap_after": True})
-        return over
+        return self._with_riding_fades(d, over)
 
     def _commit_slip(self, d):
         dt, segs = d["value"]
@@ -5309,7 +5304,8 @@ class AssemblyWindow(object):
         gaps, after_pulls = self._slip_spaces(d)
         segs, gaps = _tidy(segs, gaps)
         self.app._assembly_edit_many({d["order"]: (segs, gaps)},
-                                     gaps_after=after_pulls)
+                                     gaps_after=after_pulls,
+                                     fades=self._riding_fades(d))
 
     def _status_slip(self, d):
         dt, segs = d["value"]
@@ -5378,56 +5374,48 @@ class AssemblyWindow(object):
             for o, f in self._space_override(d["hold"],
                                              self._held_silence(d)).items():
                 over.setdefault(o, {}).update(f)
+        return self._with_riding_fades(d, over)
+
+    # An edge's own fade rides with it, the length it was, however far the
+    # edge is dragged.  It is kept by the edge's source time, and only found
+    # again within FADE_PIN_S of it (engines.edge_fade), so a drag moves it.
+    def _riding_fades(self, d):
+        """The fades the edges this drag has moved take with them, as
+        [(order, side, source time, seconds or None)] to set in that order
+        (engines.set_edge_fade).  An edge on the default needs nothing."""
+        if "value" not in d:
+            return []
+        if d["mode"] == "roll":
+            moved = [(o, d[was], d["value"][o]) for o, was in
+                     {d["right"][0]: "segsR", d["left"][0]: "segsL"}.items()]
+        else:
+            moved = [(d["order"], d["segs0"],
+                      d["value"][1] if d["mode"] == "slip" else d["value"])]
         rows = {r.get("order"): r for r in self.app.results or ()}
-        for order, side, src, secs in self._pinned_fades(d):
+        off, on = [], []
+        for order, old, new in moved:
             r = rows.get(order)
-            if r is None:
+            if r is None or len(old) != len(new):
                 continue
+            for was, now in zip(old, new):
+                for side, a, b in (("in", was[0], now[0]),
+                                   ("out", was[1], now[1])):
+                    m = engines._edge_fade_entry(r, side, a)
+                    if m is not None and abs(a - b) > 1e-6:
+                        off.append((order, side, a, None))
+                        on.append((order, side, b, float(m.get("len") or 0.0)))
+        return off + on
+
+    def _with_riding_fades(self, d, over):
+        """`over`, a drag's _layout overrides, with its riding fades."""
+        rows = {r.get("order"): r for r in self.app.results or ()}
+        for order, side, src, secs in self._riding_fades(d):
             f = over.setdefault(order, {})
-            tmp = {"fades": [dict(m) for m in f.get("fades",
-                                                   r.get("fades") or ())]}
+            tmp = {"fades": [dict(m) for m in f.get(
+                "fades", rows[order].get("fades") or ())]}
             engines.set_edge_fade(tmp, side, src, secs)
             f["fades"] = tmp.get("fades", [])
         return over
-
-    # A trim moves the edge, not the fade's other end: that stays on the
-    # audio it was on, so opening an edge out lengthens its fade and
-    # trimming it in shortens it.  Trimmed past that end, the fade is gone
-    # and the edge is back on the default.
-    def _fade_pin(self, c, k, side, held):
-        """What a trim of this edge holds still, from before the drag:
-        None when there is no fade there to hold."""
-        shapes = getattr(c, "shapes", None) or ()
-        if k >= len(shapes) or len(c.segments) != len(c.pieces):
-            return None
-        shape = shapes[k][0 if side == "in" else 1]
-        src = c.segments[k][0 if side == "in" else 1]
-        mine = (c.order, side, src)
-        own = engines._edge_fade_entry(c.res, side, src)
-        # A fade in or out only.  A crossfade rides with its cut, the
-        # length it was: holding its ends still made every trim at a cut
-        # reshape the crossfade.
-        if shape[0] == "f" and (shape[1] > 0 or own is not None):
-            return {"kind": "f", "edge": mine, "len": shape[1]}
-        return None
-
-    def _pinned_fades(self, d):
-        """The fades a trim leaves, as [(order, side, source time, seconds
-        or None)] to set in that order (engines.set_edge_fade) -- nothing
-        for an edge with no fade, or one that hasn't moved."""
-        pin = d.get("pin")
-        if pin is None or "value" not in d or d["k"] >= len(d["value"]):
-            return []
-        order, side, src0 = pin["edge"]
-        src = d["value"][d["k"]][0 if side == "in" else 1]
-        # How much more of the region's audio there is at this edge now.
-        more = (src0 - src) if side == "in" else (src - src0)
-        if abs(more) < 1e-6:
-            return []
-        secs = pin["len"] + more if pin["len"] > 0 else 0.0
-        if pin["len"] > 0 and secs <= 1e-4:
-            secs = None                      # trimmed past it: the default
-        return [(order, side, src0, None), (order, side, src, secs)]
 
     # A "space" is the silence in front of one region, which is what
     # moving that region changes: {"order", "k", "owner", "value"}, and for
@@ -5600,7 +5588,7 @@ class AssemblyWindow(object):
         else:
             segs, gaps = _tidy(d["value"], d["gaps0"])
             if segs and (segs, gaps) != _tidy(d["segs0"], d["gaps0"]):
-                fades = self._pinned_fades(d)
+                fades = self._riding_fades(d)
                 if fades:
                     self.app._assembly_edit_many({d["order"]: (segs, gaps)},
                                                  fades=fades)
@@ -5613,11 +5601,9 @@ class AssemblyWindow(object):
         if not d.get("dt"):
             return
         (ol, _kl), (orr, _kr) = d["left"], d["right"]
-        if ol == orr:
-            self.app._assembly_set_segments(ol, d["value"][ol], d["gapsL"])
-        else:
-            self.app._assembly_edit_many({ol: (d["value"][ol], d["gapsL"]),
-                                          orr: (d["value"][orr], d["gapsR"])})
+        self.app._assembly_edit_many({ol: (d["value"][ol], d["gapsL"]),
+                                      orr: (d["value"][orr], d["gapsR"])},
+                                     fades=self._riding_fades(d))
 
     def _commit_held_trim(self, d):
         """A Shift-trim: the pull's segments, and the silence across the
@@ -5626,7 +5612,7 @@ class AssemblyWindow(object):
         if d["value"] == [tuple(s) for s in d["segs0"]]:
             return
         hold, sil = d["hold"], self._held_silence(d)
-        fades = self._pinned_fades(d)
+        fades = self._riding_fades(d)
         if hold["k"] == 0:
             self.app._assembly_edit_many(
                 {d["order"]: _tidy(d["value"], d["gaps0"])},
