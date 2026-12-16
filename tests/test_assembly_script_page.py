@@ -22,7 +22,7 @@ def _box(app, win):
     return (win.text.winfo_x(), win.text.winfo_width(), win._page.winfo_width())
 
 
-def test_each_margin_drags_on_its_own_and_is_kept(view):  # noqa: F811
+def test_the_margins_mirror_each_other_and_are_kept(view):  # noqa: F811
     app, win = view
     app._prefs = {}
     x, tw, w = _box(app, win)
@@ -31,11 +31,11 @@ def test_each_margin_drags_on_its_own_and_is_kept(view):  # noqa: F811
     win._keep_script_text()
     x, tw, w = _box(app, win)
     assert x == pytest.approx(0.1 * w, abs=2)
-    assert x + tw == pytest.approx(0.8 * w, abs=3)         # the right one stays
+    assert x + tw == pytest.approx(0.9 * w, abs=3)         # the other mirrors it
     win._drag_margin("right", w + 50)                      # off the pane: none
     x, tw, w = _box(app, win)
     assert x + tw == w
-    assert app._prefs["assembly_script_text"]["left"] == pytest.approx(0.1, abs=0.01)
+    assert app._prefs["assembly_script_text"]["margin"] == pytest.approx(0.1, abs=0.01)
     win.reset_script_margins()
     assert _box(app, win)[0] == pytest.approx(0.2 * w, abs=2)
 
@@ -45,7 +45,7 @@ def test_the_margins_leave_the_text_its_least_width(view):  # noqa: F811
     _x, _tw, w = _box(app, win)
     win._drag_margin("left", w)
     assert _box(app, win)[1] >= assembly_view.SCRIPT_MIN_PX - 2
-    win._script_margins = {"left": 0.9, "right": 0.9}      # a pane got narrow
+    win._script_margin = 0.5                               # a pane got narrow
     win._place_script()
     assert _box(app, win)[1] >= assembly_view.SCRIPT_MIN_PX - 2
 
@@ -72,11 +72,21 @@ def test_the_text_size_changes_everything_in_step_and_is_kept(view):  # noqa: F8
 def test_a_window_opens_as_the_script_was_left(view):  # noqa: F811
     app, win = view
     win.close()
-    app._prefs = {"assembly_script_text": {"size": 16, "left": 0.05, "right": "x"}}
+    app._prefs = {"assembly_script_text": {"size": 16, "margin": 0.05}}
     again = assembly_view.AssemblyWindow(app)
     try:
         assert again._script_pt == 16
-        assert again._script_margins == {"left": 0.05,
-                                         "right": assembly_view.SCRIPT_MARGIN}
+        assert again._script_margin == 0.05
+    finally:
+        again.close()
+
+
+def test_margins_once_set_apart_meet_halfway(view):  # noqa: F811
+    app, win = view
+    win.close()
+    app._prefs = {"assembly_script_text": {"size": 12, "left": 0.1, "right": 0.3}}
+    again = assembly_view.AssemblyWindow(app)
+    try:
+        assert again._script_margin == pytest.approx(0.2)
     finally:
         again.close()

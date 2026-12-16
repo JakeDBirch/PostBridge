@@ -1170,8 +1170,10 @@ class AssemblyWindow(object):
             except (KeyError, TypeError, ValueError):
                 return default
         self._script_pt = _kept("size", SCRIPT_PT, SCRIPT_PT_MIN, SCRIPT_PT_MAX)
-        self._script_margins = {
-            side: _kept(side, SCRIPT_MARGIN, 0.0, 0.9) for side in ("left", "right")}
+        # One margin, the same on both sides; sides once set apart meet halfway.
+        self._script_margin = _kept("margin", sum(
+            _kept(s, SCRIPT_MARGIN, 0.0, 0.5) for s in ("left", "right")) / 2,
+            0.0, 0.5)
         self._script_fonts = {
             "text": tkfont.Font(family=FB[0]),
             "part": tkfont.Font(family=FBT[0], weight="bold"),
@@ -1401,11 +1403,7 @@ class AssemblyWindow(object):
         w = self._page.winfo_width()
         if w < 2:
             return                           # not on screen yet
-        lo, hi = (int(w * self._script_margins[s]) for s in ("left", "right"))
-        room = max(0, w - SCRIPT_MIN_PX)
-        if lo + hi > room:
-            k = room / float(lo + hi)
-            lo, hi = int(lo * k), int(hi * k)
+        lo = hi = min(int(w * self._script_margin), max(0, w - SCRIPT_MIN_PX) // 2)
         self.text.place(x=lo, y=0, width=w - lo - hi, relheight=1)
         for side, x in (("left", max(0, lo - 4)), ("right", min(w - 9, w - hi - 5))):
             self._margin_lines[side][0].place(x=x, y=0, relheight=1)
@@ -1413,18 +1411,17 @@ class AssemblyWindow(object):
 
     def _drag_margin(self, side, x):
         """The line at one side of the script dragged to pixel x of its
-        pane; the other margin stays."""
+        pane; the other side mirrors it."""
         w = max(1, self._page.winfo_width())
-        other = self._script_margins["right" if side == "left" else "left"]
         share = (x if side == "left" else w - x) / float(w)
-        most = max(0.0, 1.0 - other - SCRIPT_MIN_PX / float(w))
-        self._script_margins[side] = min(max(share, 0.0), most)
+        most = max(0.0, (1.0 - SCRIPT_MIN_PX / float(w)) / 2)
+        self._script_margin = min(max(share, 0.0), most)
         self._place_script()
         self.text.yview(getattr(self, "_margin_top", "@0,0"))
 
     def reset_script_margins(self):
         top = self.text.index("@0,0")
-        self._script_margins = dict.fromkeys(("left", "right"), SCRIPT_MARGIN)
+        self._script_margin = SCRIPT_MARGIN
         self._place_script()
         self.text.yview(top)
         self._keep_script_text()
@@ -1511,9 +1508,8 @@ class AssemblyWindow(object):
         prefs = self._layout_prefs()
         if prefs is None:
             return
-        prefs["assembly_script_text"] = dict(
-            {s: round(v, 4) for s, v in self._script_margins.items()},
-            size=self._script_pt)
+        prefs["assembly_script_text"] = dict(margin=round(self._script_margin, 4),
+                                             size=self._script_pt)
         save = getattr(self.app, "_save_prefs", None)
         if callable(save):
             save()
@@ -1825,8 +1821,8 @@ class AssemblyWindow(object):
             "turns it off); hold Ctrl to place one freely.  Click a tick along "
             "the top or bottom of the waveform to put the insertion point "
             "on it.  Ctrl+wheel: zoom; over the script, its text size.  "
-            "Drag the line either side of the script to set its margin, "
-            "double-click it to reset both.  In the text: drag to "
+            "Drag the line either side of the script to set both margins, "
+            "double-click it to reset them.  In the text: drag to "
             "highlight, double-click "
             "a word, triple-click its pull, right-click for everything.")),
             fill=True)
