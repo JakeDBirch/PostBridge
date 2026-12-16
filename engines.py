@@ -1580,6 +1580,39 @@ class TranscriptionCancelled(Exception):
         self.partial_words = partial_words or []
 
 
+def pieces_pcm(pieces, sample_rate=16000, join_s=0.0):
+    """Mono int16 PCM of [(path, in, out, ...)] played one after another, with
+    `join_s` of silence at each join -- a stretch of a cut, as it plays."""
+    import numpy as np
+    out = []
+    for k, piece in enumerate(pieces):
+        path, a, b = piece[:3]
+        if k and join_s > 0:
+            out.append(np.zeros(int(round(join_s * sample_rate)), np.int16))
+        out.append(extract_pcm_range(path, a, b - a, sample_rate=sample_rate))
+    return np.concatenate(out) if out else np.zeros(0, np.int16)
+
+
+def transcribe_pieces(pieces, join_s=0.1, model_size=None):
+    """What a stretch of a cut is heard to say: transcribe_clip's words, timed
+    from its start."""
+    pcm = pieces_pcm(pieces, 16000, join_s)
+    fd, tmp = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        with wave.open(tmp, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm.tobytes())
+        return transcribe_clip(tmp, model_size=model_size)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def transcribe_clip_verbatim(wav_path, progress_cb=None, cancel_event=None,
                               model_size=None, segment_cb=None):
     """Whisper transcription that preserves the model's natural punctuation,

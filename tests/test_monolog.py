@@ -498,6 +498,7 @@ def test_the_export_screen_lists_what_is_not_in_the_cut():
 
     class _App(refine.RefineMixin):
         _monolog = True
+        _s4_is_live = lambda self: False
 
     blocks = _blocks(_S1 + " " + _S2, "", _P3)
     rd = Read().say(_S1).say(_S2).pause(1.0).say(_P3).pause(10.0)
@@ -518,13 +519,18 @@ def test_the_export_screen_lists_what_is_not_in_the_cut():
         rows[0]["segments"] = [(rows[0]["segments"][0][0], cut_at)]
         frame = app._coverage_panel(root)
         assert "1 line of the script" in said(frame) and "is not in the cut" in said(frame)
-        box = next(w for w in frame.winfo_children() if isinstance(w, tk.Text))
+        box = app._cov_views[-1].box
         listed = box.get("1.0", "end")
         assert "#001" in listed and "expected to see him alive again" in listed
+        # In its place: the script and the cut around it, and the read of it.
+        rows_ = {ln.split("\t")[0]: ln.split("\t")[1] for ln in listed.splitlines() if "\t" in ln}
+        before, after = _S1.split()[-3:], _P3.split()[:3]
+        assert " ".join(before) in rows_["SCRIPT"] and " ".join(after) in rows_["SCRIPT"]
+        assert set(rows_) == {"SCRIPT", "THE CUT", "RECORDING"}
+        assert "alive" in rows_["RECORDING"] and "alive" not in rows_["THE CUT"]
         # The list takes the rest of the page, and scrolls.
         assert int(frame.pack_info()["expand"]) and frame.pack_info()["fill"] == "both"
         assert int(box.pack_info()["expand"]) and box.pack_info()["fill"] == "both"
-        assert any(isinstance(w, tk.Scrollbar) for w in frame.winfo_children())
         app._monolog = False
         assert app._coverage_panel(root) is None       # a script of pulls: nothing to say
     finally:
@@ -534,6 +540,7 @@ def test_the_export_screen_lists_what_is_not_in_the_cut():
 def test_step_4_and_the_assembly_hear_when_a_line_drops_out():
     import pytest
     tk = pytest.importorskip("tkinter")
+    import coverage_view
     import refine
 
     class _Clip(object):
@@ -546,6 +553,7 @@ def test_step_4_and_the_assembly_hear_when_a_line_drops_out():
         _clip = lambda self, order: _Clip()
         select = lambda self, order: self.went.append(("select", order))
         seek = lambda self, t, center=False: self.went.append(("seek", t))
+        _timeline_time = lambda self, order, s: 12.5 + s
 
     class _App(refine.RefineMixin):
         _monolog = True
@@ -583,7 +591,7 @@ def test_step_4_and_the_assembly_hear_when_a_line_drops_out():
         app._coverage_changed()
         app._coverage_changed()                            # a burst of edits: one check
         assert len(a.heard) == 1
-        root.after(refine.COVERAGE_MS + 200, root.quit)
+        root.after(coverage_view.COVERAGE_MS + 200, root.quit)
         root.mainloop()
         assert len(a.heard) == 2 and len(a.heard[1]) == 1
         assert "1 line of the script" in label.cget("text") and show.winfo_manager()
@@ -597,11 +605,13 @@ def test_step_4_and_the_assembly_hear_when_a_line_drops_out():
 
         # The list, and a click on a line of it.
         top = app._coverage_show(root)
-        _t, head, box = app._cov_win
+        view = app._cov_win[1]
+        head, box = view.head, view.box
         assert "1 line of the script" in head.cget("text")
         assert "#001" in box.get("1.0", "end")
-        app._coverage_goto(app._cov_rows[0][1])
-        assert a.went == [("select", 1), ("seek", 12.5)]
+        assert view.buttons[(app._cov[0]["span"], "go")].cget("text") == "Show in the Assembly"
+        app._coverage_goto(app._cov[0])                    # the very cut, not its pull
+        assert a.went == [("select", 1), ("seek", 12.5 + cut_at)]
         rows[0]["segments"] = [(rows[0]["segments"][0][0], rd.t)]     # put back
         app._coverage_refresh()
         assert "every line" in head.cget("text") and box.get("1.0", "end").strip() == ""
@@ -630,3 +640,119 @@ def test_a_pull_with_no_recording_is_reported_not_looked_up():
     found = monolog.audit(blocks, rows, words_of)
     assert [f["order"] for f in found] == [lost["order"]]
     assert found[0]["why"] == "not found in the recording"
+
+
+# ── Where a missing line belongs, and what the cut is heard to say ────────────
+def _dropped(blocks=None):
+    """Pull 1 with its second sentence cut out: (blocks, rows, words_of, read)."""
+    blocks = blocks or _blocks(_S1 + " " + _S2, "", _P3)
+    rd = Read().say(_S1).say(_S2).pause(1.0).say(_P3).pause(10.0)
+    rows, words_of = _audit_cut(blocks, rd)
+    cut_at = rd.words[len(_S1.split()) - 1]["end"] + 0.05
+    rows[0]["segments"] = [(rows[0]["segments"][0][0], cut_at)]
+    return blocks, rows, words_of, rd, cut_at
+
+
+def _as_heard(text):
+    return [{"word": w.lower().strip(".,"), "text": w, "start": i * 0.4, "end": i * 0.4 + 0.3}
+            for i, w in enumerate(text.split())]
+
+
+def test_a_missing_line_is_placed_in_the_script_the_cut_and_the_recording():
+    blocks, rows, words_of, rd, cut_at = _dropped()
+    d, = monolog.place(blocks, rows, words_of, monolog.audit(blocks, rows, words_of))
+    assert d["before"].endswith(_S1.split()[-1]) and _P3.split()[0] in d["after"]
+    assert d["spot"] == {"order": 1, "src": cut_at}
+    # What is listened to runs across the cut, from one pull into the next.
+    assert [p[3] for p in d["listen"]] == [1, 2] and d["listen"][0][2] == cut_at
+    assert abs(d["split"] - (cut_at - d["listen"][0][1])) < 1e-6
+    tape = monolog.on_tape(blocks, d["span"], [rows[0]["source_audio"]], words_of)
+    first = rd.words[len(_S1.split())]
+    assert tape["in"] == first["start"] and len(tape["text"].split()) == len(_S2.split())
+
+
+def test_a_line_heard_in_the_cut_is_not_missing_whatever_the_transcript_says():
+    """Episode 17: 10 of 13 lines reported were in the cut.  Whisper had timed
+    them seconds away, after a pause, on tape the cut leaves out."""
+    blocks, rows, words_of, _rd, _c = _dropped()
+    d, = monolog.place(blocks, rows, words_of, monolog.audit(blocks, rows, words_of))
+    assert monolog.settle(blocks, d, _as_heard(" ".join([_S1, _S2, _P3]))) == []
+    left, = monolog.settle(blocks, d, _as_heard(_S1 + " " + _P3))
+    assert left["kind"] == "missing" and left["span"] == d["span"]
+    assert left["cut"][1] == "" and left["cut"][0].endswith(_S1.split()[-1])
+
+
+def test_a_line_said_in_other_words_shows_what_was_said():
+    blocks = _blocks("They rented a house in town. They sank the money they had into "
+                     "mining claims and vacant lots.")
+    d = {"order": 1, "span": (6, 12), "text": "", "why": "", "listen": [], "tape": None}
+    left, = monolog.settle(blocks, d, _as_heard(
+        "They rented a house in town. They sank their savings into mining claims "
+        "and vacant lots."))
+    assert (left["kind"], left["text"]) == ("reworded", "the money they had")
+    assert left["cut"][1] == "their savings"
+
+
+def test_a_phrase_another_line_shares_does_not_hide_a_missing_one():
+    """Episode 17: "on the corner of Fremont and Fifth Streets" was dropped, and
+    passed, because pull 3 says "on Fremont and Fifth Streets"."""
+    first = "The brothers settled into a trio of houses on Fremont and Fifth Streets."
+    kept = "They tried, working each day from a group of houses they rented"
+    blocks = _blocks(first, "", kept + " on the corner of Fremont and Fifth Streets "
+                     "in the heart of town.")
+    rd = Read().say(first).pause(1.0).say(kept + " in the heart of town.").pause(10.0)
+    rows, words_of = _audit_cut(blocks, rd)
+    found = monolog.audit(blocks, rows, words_of)
+    assert len(found) == 1 and "corner of Fremont" in found[0]["text"]
+
+
+def test_the_list_waits_for_the_cut_to_be_heard(tmp_path, monkeypatch):
+    import pytest
+    tk = pytest.importorskip("tkinter")
+    import refine
+    wav = tmp_path / "read.wav"
+    wav.write_bytes(b"")
+    blocks, rows, _w, rd, _c = _dropped()
+    for r in rows:
+        r["source_audio"] = str(wav)
+    heard = []
+    monkeypatch.setattr(refine.engines, "HAS_WHISPER", True)
+    said = [" ".join([_S1, _S2, _P3])]
+
+    def _listen(pieces, join_s=0.1, model_size=None):
+        heard.append(pieces)
+        return _as_heard(said[0])
+    monkeypatch.setattr(refine.engines, "transcribe_pieces", _listen)
+
+    class _App(refine.RefineMixin):
+        _monolog = True
+        _ui = lambda self, cb: cb()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip("Tk unavailable: {}".format(exc))
+    try:
+        root.withdraw()
+        app = _App()
+        app.vo_blocks, app.results = blocks, rows
+        app._refine_words = lambda path: rd.words
+        posted = []
+        app._ui = posted.append                 # the main thread, when we say
+        assert app._coverage() == [] and app._cov_left == 1     # in doubt, not missing
+        assert "still to listen to" in app._coverage_headline([])
+        app._cov_worker.join(10)
+        posted.pop(0)()
+        assert app._cov == [] and app._cov_left == 0
+        assert app._coverage_headline(app._cov) == "every line of the script is in the cut"
+        app._coverage()
+        assert len(heard) == 1                  # the same cut isn't listened to twice
+        # The next edit there is, and this time the line is gone.
+        said[0] = _S1 + " " + _P3
+        a, b = rows[0]["segments"][0]
+        rows[0]["segments"] = [(a, b - 0.02)]
+        app._coverage()
+        app._cov_worker.join(10)
+        posted.pop(0)()
+        assert len(heard) == 2 and [d["kind"] for d in app._cov] == ["missing"]
+    finally:
+        root.destroy()

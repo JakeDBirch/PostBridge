@@ -62,6 +62,7 @@ PAUSE_SIDE_S  = 0.5    # ...is cut down to this either side of it
 GUARD_S       = 0.05   # never reach this close to a word that is cut
 HEAL_MAX_S    = 6.0    # a removal from a reading this short or shorter...
 HEAL_MAX_WORDS = 12    # ...of this many words or fewer goes back in, unless retaken
+SAID_ELSEWHERE = 0.75  # this much of a line, to count as said in another pull
 MIN_LEFT_S    = 0.2    # a new pull's tape, clear of a kept pull's, shorter than this goes
 
 _HYPHEN_RE = re.compile(r"(?<=[a-z])[-‐‑](?=[a-z])")
@@ -1192,7 +1193,15 @@ def audit(vo_blocks, rows, words_of, least=4):
         pad = len(script)
         lo = max(0, min(m.b for m in at) - pad)
         hi = max(m.b + m.size for m in at) + pad
-        return _unsaid(S, a, b, tape[lo:hi], least)
+        left = _unsaid(S, a, b, tape[lo:hi], least)
+        if not left:
+            # "on the corner of Fremont and Fifth Streets" is not said because
+            # some other line names the streets: most of it has to be there.
+            hit = sum(m.size for m in SequenceMatcher(
+                None, script, tape[lo:hi], autojunk=False).get_matching_blocks())
+            if hit < SAID_ELSEWHERE * len(script):
+                return [(a, b)]
+        return left
 
     tapes = [(r, _tape(r)) for r in rows]
     everything = [t for _r, tape in tapes for t in tape]
@@ -1220,4 +1229,247 @@ def audit(vo_blocks, rows, words_of, least=4):
                 continue
             out.append({"order": order, "span": (x, y), "text": S.text(x, y), "why": why})
     out.sort(key=lambda d: d["span"])
+    return out
+
+
+# ── What the audit found, in its place ────────────────────────────────────────
+# A transcript's word times can be seconds out after a pause, so a line that
+# is heard in the cut can look cut out of it.  The audit is where to listen;
+# what is said there is for the cut itself to say (settle).
+LISTEN_S      = 8.0    # cut either side of a spot that is listened to...
+LISTEN_WORD_S = 0.45   # ...and this much more for each word looked for...
+LISTEN_MAX_S  = 30.0   # ...up to this
+LISTEN_JOIN_S = 0.1    # silence between pieces, so words don't run together
+CONTEXT_WORDS = 16     # words of script and of cut shown either side
+TAPE_COVER    = 0.7    # this much of a line, to say the recording has it
+
+
+def _blocks_of(a, b):
+    """Matching blocks of two token runs, without the stray single words that
+    turn up anywhere -- unless those are all there is."""
+    ms = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+          if m.size]
+    return [m for m in ms if m.size > 1] or ms
+
+
+def _shown(w):
+    """A transcript word as it reads: what Whisper wrote, where it's kept."""
+    return (w.get("text") or w.get("word") or "").strip()
+
+
+def place(vo_blocks, rows, words_of, found):
+    """Give each line `audit` found its place in the script and in the cut.
+    Returns copies of `found`, each with:
+
+      before, after : the script either side of it.
+      spot   : {"order", "src"} -- where in the cut it belongs: a pull, and a
+               time in its recording.  None when the cut plays nothing.
+      listen : the cut around there, [(path, in, out, order)], to be heard.
+      split  : how far into `listen` the spot is, its joins (LISTEN_JOIN_S
+               each) not counted.
+      cut    : (words before, "", words after) the spot, by the transcript."""
+    S = _Script(vo_blocks)
+    keys = [_key(t) for t in S.tok]
+    raw = {}                        # path -> (words, their middles)
+
+    def _raw(path):
+        if path not in raw:
+            ws = [w for w in (words_of(path) or []) if not w.get("break")]
+            raw[path] = (ws, [(w["start"] + w["end"]) / 2.0 for w in ws])
+        return raw[path]
+
+    pieces, cum, t = [], [], 0.0    # what plays, in order, and when
+    toks, info = [], []             # its tokens; (piece, path, word) of each
+    own = {}                        # id(row) -> its tokens' (first, past last)
+    spans = []                      # (script_span, first token, past last)
+    for r in sorted(rows, key=lambda r: r.get("order") or 0):
+        path = r.get("source_audio")
+        if r.get("_s4_ignored") or r.get("status") == "no_match" or not path:
+            continue
+        ws, mids = _raw(path)
+        first = len(toks)
+        for a, b in r.get("segments") or []:
+            if b <= a:
+                continue
+            for i in range(bisect_left(mids, a), bisect_right(mids, b)):
+                for tk in _tokens(ws[i]["word"]):
+                    toks.append(_key(tk))
+                    info.append((len(pieces), path, i))
+            pieces.append((path, float(a), float(b), r.get("order")))
+            cum.append(t)
+            t += b - a
+        own[id(r)] = (first, len(toks))
+        if r.get("script_span") and len(toks) > first:
+            spans.append((tuple(r["script_span"]), first, len(toks)))
+    by_order = {r.get("order"): r for r in rows}
+
+    def _around(x, y, order):
+        """(lo, hi): the last token of the cut before script x..y belongs, and
+        the first after it."""
+        r = by_order.get(order) if order is not None else None
+        f, l = own.get(id(r), (0, 0)) if r is not None else (0, 0)
+        if l > f:
+            a, b = r["script_span"]
+            at = {}
+            for m in _blocks_of(keys[a:b + 1], toks[f:l]):
+                at.update((a + m.a + k, f + m.b + k) for k in range(m.size))
+            lo = max((v for j, v in at.items() if j < x), default=f - 1)
+            hi = min((v for j, v in at.items() if j > y), default=l)
+            return lo, max(hi, lo + 1)
+        past = [e for sp, _f, e in spans if sp[0] <= x]
+        lo = (past[-1] if past else 0) - 1
+        return lo, lo + 1
+
+    def _spot(lo, hi):
+        """(piece, time in its recording) between two of the cut's tokens: the
+        first join there, else the end of the word before."""
+        if lo < 0:
+            return 0, pieces[0][1]
+        pc, path, i = info[lo]
+        if hi >= len(info) or info[hi][0] != pc:
+            return pc, pieces[pc][2]
+        return pc, min(max(_raw(path)[0][i]["end"], pieces[pc][1]), pieces[pc][2])
+
+    def _say(js):
+        out, last = [], None
+        for j in js:
+            _pc, path, i = info[j]
+            if (path, i) != last:
+                out.append(_shown(_raw(path)[0][i]))
+                last = (path, i)
+        return " ".join(out)
+
+    out = []
+    for d in found:
+        x, y = d["span"]
+        d = dict(d, kind="missing", spot=None, listen=[], split=0.0,
+                 cut=("", "", ""))
+        d.update(_context(S, x, y))
+        if pieces:
+            lo, hi = _around(x, y, d["order"])
+            pc, src = _spot(lo, hi)
+            here = cum[pc] + src - pieces[pc][1]
+            pad = min(LISTEN_MAX_S, LISTEN_S + LISTEN_WORD_S * (y - x + 1))
+            ahead = 0.0
+            if hi < len(info):      # an ad-lib, say, before the script resumes
+                q, path, i = info[hi]
+                ahead = max(0.0, cum[q] + _raw(path)[0][i]["start"] - pieces[q][1] - here)
+            lo_s = max(0.0, here - pad)
+            hi_s = here + min(LISTEN_MAX_S, pad + ahead)
+            part = []
+            for (path, a, b, order), c in zip(pieces, cum):
+                a1, b1 = max(a, a + lo_s - c), min(b, a + hi_s - c)
+                if b1 - a1 > 0.02:
+                    part.append((path, a1, b1, order))
+            d.update(spot={"order": pieces[pc][3], "src": src}, listen=part,
+                     split=here - lo_s,
+                     cut=(_say(range(max(0, lo - CONTEXT_WORDS + 1), lo + 1)), "",
+                          _say(range(hi, min(len(info), hi + CONTEXT_WORDS)))))
+        out.append(d)
+    return out
+
+
+def on_tape(vo_blocks, span, paths, words_of):
+    """The read of script tokens `span` there is in the recordings, in the cut
+    or not: {"path", "in", "out", "text"}, the last if there are several, and
+    None without one."""
+    S = _Script(vo_blocks)
+    want = [_key(t) for t in S.tok[span[0]:span[1] + 1]]
+    size, pool, best = len(want), set(want), None
+    width = size + max(2, size // 3)
+    for path in paths:
+        ws = [w for w in (words_of(path) or []) if not w.get("break")]
+        ks, at = [], []
+        for i, w in enumerate(ws):
+            for t in _tokens(w["word"]):
+                ks.append(_key(t))
+                at.append(i)
+        run = [0]
+        for k in ks:
+            run.append(run[-1] + (k in pool))
+        starts = [(run[min(len(ks), i + width)] - run[i], i)
+                  for i in range(len(ks)) if ks[i] in pool]
+        for got, i in sorted(starts, reverse=True)[:60]:
+            if got < TAPE_COVER * size:
+                break
+            ms = [m for m in SequenceMatcher(None, want, ks[i:i + width],
+                                             autojunk=False).get_matching_blocks()
+                  if m.size]
+            cover = sum(m.size for m in ms) / float(size)
+            if cover < TAPE_COVER:
+                continue
+            j0, j1 = i + ms[0].b, i + ms[-1].b + ms[-1].size - 1
+            # One reading gives many windows: the fullest, then the last, then
+            # the tightest of them.
+            rank = (round(cover, 1), ws[at[j1]]["end"], j0 - j1)
+            if best is None or rank > best[0]:
+                best = (rank, path, ws[at[j0]]["start"], ws[at[j1]]["end"],
+                        " ".join(_shown(w) for w in ws[at[j0]:at[j1] + 1]))
+    return best and {"path": best[1], "in": best[2], "out": best[3], "text": best[4]}
+
+
+def _context(S, x, y):
+    """The script either side of tokens x..y, as written."""
+    a, b = max(0, x - CONTEXT_WORDS), min(len(S.tok) - 1, y + CONTEXT_WORDS)
+    # Two tokens of one word ("too.At") can't be told apart in print: the word
+    # shows once, with the line itself.
+    while x > 0 and (S.blk[x - 1], S.word[x - 1]) == (S.blk[x], S.word[x]):
+        x -= 1
+    while y < len(S.tok) - 1 and (S.blk[y + 1], S.word[y + 1]) == (S.blk[y], S.word[y]):
+        y += 1
+    return {"before": ("\u2026" if a > 0 else "") + S.text(a, x - 1) if x > 0 else "",
+            "after": S.text(y + 1, b) + ("\u2026" if b < len(S.tok) - 1 else "")
+            if y < len(S.tok) - 1 else ""}
+
+
+def settle(vo_blocks, d, heard, least=4):
+    """One placed finding against what its stretch of the cut was heard to say
+    (`heard`: the words of d["listen"], listened to).  Returns what is left of
+    it: nothing, when the line is there after all.  Each is d with its span,
+    text and context narrowed to what isn't said, and
+
+      kind : "missing", or "reworded" when the cut says something else there.
+      cut  : (before, instead, after), as heard."""
+    S = _Script(vo_blocks)
+    x, y = d["span"]
+    c0, c1 = max(0, x - 40), min(len(S.tok) - 1, y + 40)
+    ks, at = [], []
+    for i, w in enumerate(heard):
+        for t in _tokens(w["word"]):
+            ks.append(_key(t))
+            at.append(i)
+    # The lines around it are matched with it, so that a stray "the" of theirs
+    # can't stand in for one of its own.
+    hit = {}
+    for m in SequenceMatcher(None, [_key(t) for t in S.tok[c0:c1 + 1]], ks,
+                             autojunk=False).get_matching_blocks():
+        hit.update((c0 + m.a + k, m.b + k) for k in range(m.size))
+    out = []
+    for a, b in _unanswered(x, y, [(j, j) for j in hit], least):
+        if all(t in _NUMBER_WORDS for t in S.tok[a:b + 1]):
+            continue
+        lo = max((v for j, v in hit.items() if j < a), default=None)
+        hi = min((v for j, v in hit.items() if j > b), default=None)
+        # The words either side that aren't said either are the same line: up
+        # to the last thing heard before it, and the first after.
+        if lo is not None:
+            while a - 1 not in hit:
+                a -= 1
+        if hi is not None:
+            while b + 1 not in hit:
+                b += 1
+        if out and out[-1]["span"] == (a, b):
+            continue
+        i0 = at[lo] + 1 if lo is not None else 0
+        i1 = at[hi] if hi is not None else (i0 if lo is not None else len(heard))
+        i1 = max(i0, i1)
+        said = lambda ws: " ".join(_shown(w) for w in ws)
+        instead = heard[i0:i1] if lo is not None and hi is not None else []
+        reworded = len(instead) >= max(2, (b - a + 1) / 3.0)
+        e = dict(d, span=(a, b), text=S.text(a, b),
+                 kind="reworded" if reworded else "missing", listened=True,
+                 cut=(said(heard[max(0, i0 - CONTEXT_WORDS):i0]), said(instead),
+                      said(heard[i1:i1 + CONTEXT_WORDS])))
+        e.update(_context(S, a, b))
+        out.append(e)
     return out

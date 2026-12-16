@@ -2554,9 +2554,12 @@ class AssemblyWindow(object):
                     self.cov_key = None
                     self.tx_flow._reflow()
                 return
-            text = ("Script: all in the cut" if not found else
-                    "Script: {} line{} missing".format(
-                        len(found), "" if len(found) == 1 else "s"))
+            missing = sum(1 for d in found if d.get("kind") != "reworded")
+            left = getattr(self.app, "_cov_left", 0)
+            text = ("Script: {} line{} missing".format(
+                        missing, "" if missing == 1 else "s") if missing else
+                    "Script: listening to the cut" if left else
+                    "Script: all in the cut")
             if self.cov_key is None:
                 self.cov_key = _KeyButton(
                     self.tx_flow, text, "",
@@ -2565,7 +2568,7 @@ class AssemblyWindow(object):
             elif text != self.cov_key.lbl.cget("text"):
                 self.cov_key.set_text(text)
                 self.tx_flow._reflow()
-            self.cov_key.set_on(bool(found))
+            self.cov_key.set_on(bool(missing))
         except tk.TclError:
             pass
 
