@@ -2,6 +2,13 @@
 
 ---
 
+## December 16, 2026
+
+### Assembly: margins and text size for the script
+- **The script has a margin on each side**, a fifth of the pane to start with. Drag the line at either edge of the text to set that side; double-click a line to put both back. They keep their proportion as the window changes width, and give way in a pane too narrow for them.
+- **The script's text size can be changed**: Ctrl+wheel over the script, Ctrl+Shift+. and Ctrl+Shift+, or the View menu, from 8 to 36 pt. Headings and speaker names change with it.
+- Both are remembered.
+
 ## December 14, 2026
 
 ### The Pro Tools import check moves to Session Converter

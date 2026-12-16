@@ -149,6 +149,10 @@ ALT_MASK    = keys.ALT_MASK  # Alt (Mac: Option)
 MOD_MASK    = keys.MOD_MASK  # Ctrl (Mac: Command)
 CUT_SHOW_S  = 1.0     # tape taken out at a joint before it gets a badge
 WORD_HOLD_S = 0.3     # a script word stays lit this far into the pause after it
+SCRIPT_PT     = 12    # the script's text size to start with, in points ...
+SCRIPT_PT_MIN, SCRIPT_PT_MAX = 8, 36       # ... and how far it goes
+SCRIPT_MARGIN = 0.2   # each margin to start with, as a share of the pane
+SCRIPT_MIN_PX = 240   # the margins never squeeze the text narrower than this
 SCRIPT_HOLD_S = 4.0   # the script stops following this long after you scroll it
 SCRIPT_BAND = (0.12, 0.7)   # the lit word may sit anywhere in this band of
 SCRIPT_AT   = 0.3           # the pane; outside it, it is scrolled back to here
@@ -1155,11 +1159,54 @@ class AssemblyWindow(object):
         self._find_more = False          # more hits than FIND_MAX
         sb = tk.Scrollbar(script, orient="vertical")
         sb.pack(side="right", fill="y")
-        self.text = tk.Text(script, bg=BG, fg=TEXT, font=(FB[0], 12),
+        # The text sits in `page` between two margins, each dragged by the
+        # line at its edge (_place_script); its fonts are named ones, so a
+        # new size (set_script_size) needs no re-rendering.
+        kept = (self._layout_prefs() or {}).get("assembly_script_text")
+        kept = kept if isinstance(kept, dict) else {}
+
+        def _kept(name, default, lo, hi):
+            try:
+                return min(max(type(default)(kept[name]), lo), hi)
+            except (KeyError, TypeError, ValueError):
+                return default
+        self._script_pt = _kept("size", SCRIPT_PT, SCRIPT_PT_MIN, SCRIPT_PT_MAX)
+        self._script_margins = {
+            side: _kept(side, SCRIPT_MARGIN, 0.0, 0.9) for side in ("left", "right")}
+        self._script_fonts = {
+            "text": tkfont.Font(family=FB[0]),
+            "part": tkfont.Font(family=FBT[0], weight="bold"),
+            "tok":  tkfont.Font(family=_MONO[0])}
+        self._size_script_fonts()
+        page = tk.Frame(script, bg=BG, width=400, height=300)
+        self._page = page
+        self.text = tk.Text(page, bg=BG, fg=TEXT, font=self._script_fonts["text"],
                             wrap="word", bd=0, highlightthickness=0, padx=24,
                             pady=14, spacing1=2, spacing3=8, cursor="xterm",
                             insertwidth=0, yscrollcommand=sb.set, width=40)
-        self.text.pack(side="left", fill="both", expand=True)
+        page.pack(side="left", fill="both", expand=True)
+        self._margin_lines = {}
+        for side in ("left", "right"):
+            grip = tk.Frame(page, bg=BG, width=9, cursor="sb_h_double_arrow")
+            line = tk.Frame(grip, bg=BORDER, width=1,
+                            cursor="sb_h_double_arrow")
+            line.place(relx=0.5, rely=0, relheight=1, anchor="n")
+            self._margin_lines[side] = (grip, line)
+            for w in (grip, line):
+                w.bind("<Enter>", lambda _e, ln=line: ln.config(bg=ACCENT))
+                w.bind("<Leave>", lambda _e, ln=line: ln.config(bg=BORDER))
+                w.bind("<Button-1>", lambda _e: setattr(
+                    self, "_margin_top", self.text.index("@0,0")))
+                w.bind("<B1-Motion>", lambda e, s=side: self._drag_margin(
+                    s, e.x_root - self._page.winfo_rootx()))
+                w.bind("<ButtonRelease-1>",
+                       lambda _e: self._keep_script_text())
+                w.bind("<Double-Button-1>",
+                       lambda _e: self.reset_script_margins())
+                w.bind("<MouseWheel>", self._wheel_to_script)
+        page.bind("<MouseWheel>", self._wheel_to_script)
+        page.bind("<Configure>", lambda _e: self._place_script())
+        self.text.bind(keys.seq("<Control-MouseWheel>"), self._script_size_wheel)
         sb.config(command=self.text.yview)
         self._build_script_key(script, before=sb)
         # Scrolling the script yourself holds its follow off a while.
@@ -1167,9 +1214,9 @@ class AssemblyWindow(object):
             w.bind("<MouseWheel>", self._script_touched, add="+")
         sb.bind("<Button-1>", self._script_touched, add="+")
         sb.bind("<B1-Motion>", self._script_touched, add="+")
-        self.text.tag_config("part", font=FBT, foreground=_C_PART,
+        self.text.tag_config("part", font=self._script_fonts["part"], foreground=_C_PART,
                              spacing1=16, spacing3=6)
-        self.text.tag_config("tok", font=_MONO, foreground=SUB)
+        self.text.tag_config("tok", font=self._script_fonts["tok"], foreground=SUB)
         self.text.tag_config("cur", background=SURF3)
         self.text.tag_config("sel_pull", background=SURF2)
         self.text.tag_config("txdraft", foreground=SUB)
@@ -1314,6 +1361,79 @@ class AssemblyWindow(object):
         ("word",        dict(bg=ACCENT), "the word being heard"),
         ("words",       dict(bg=_C_TXSEL), "your highlight"),
     )
+
+    # ── The script's text size and margins ───────────────────────────────
+    def _size_script_fonts(self):
+        n = self._script_pt
+        for name, size in (("text", n), ("part", n + 1), ("tok", max(7, n - 2))):
+            self._script_fonts[name].configure(size=size)
+
+    def set_script_size(self, pt):
+        """The script's text at `pt` points, its headings and speaker names
+        in step, with the line at the top of the pane kept there."""
+        pt = min(max(int(pt), SCRIPT_PT_MIN), SCRIPT_PT_MAX)
+        if pt != self._script_pt:
+            top = self.text.index("@0,0")
+            self._script_pt = pt
+            self._size_script_fonts()
+            self.text.yview(top)
+            self._keep_script_text()
+        self.status.config(fg=SUB, text="Script text {} pt".format(pt))
+
+    def _script_size_wheel(self, e):
+        self.set_script_size(self._script_pt + (1 if e.delta > 0 else -1))
+        return "break"
+
+    def _place_script(self):
+        """The text between its margins, each a share of the pane; in a pane
+        too narrow for them they give way, so the text stays readable."""
+        w = self._page.winfo_width()
+        if w < 2:
+            return                           # not on screen yet
+        lo, hi = (int(w * self._script_margins[s]) for s in ("left", "right"))
+        room = max(0, w - SCRIPT_MIN_PX)
+        if lo + hi > room:
+            k = room / float(lo + hi)
+            lo, hi = int(lo * k), int(hi * k)
+        self.text.place(x=lo, y=0, width=w - lo - hi, relheight=1)
+        for side, x in (("left", max(0, lo - 4)), ("right", min(w - 9, w - hi - 5))):
+            self._margin_lines[side][0].place(x=x, y=0, relheight=1)
+            self._margin_lines[side][0].lift()
+
+    def _drag_margin(self, side, x):
+        """The line at one side of the script dragged to pixel x of its
+        pane; the other margin stays."""
+        w = max(1, self._page.winfo_width())
+        other = self._script_margins["right" if side == "left" else "left"]
+        share = (x if side == "left" else w - x) / float(w)
+        most = max(0.0, 1.0 - other - SCRIPT_MIN_PX / float(w))
+        self._script_margins[side] = min(max(share, 0.0), most)
+        self._place_script()
+        self.text.yview(getattr(self, "_margin_top", "@0,0"))
+
+    def reset_script_margins(self):
+        top = self.text.index("@0,0")
+        self._script_margins = dict.fromkeys(("left", "right"), SCRIPT_MARGIN)
+        self._place_script()
+        self.text.yview(top)
+        self._keep_script_text()
+
+    def _wheel_to_script(self, e):
+        """The wheel over a margin works the script, as over its text."""
+        self.text.event_generate("<MouseWheel>", delta=e.delta, state=e.state,
+                                 rootx=e.x_root, rooty=e.y_root)
+        return "break"
+
+    def _keep_script_text(self):
+        prefs = self._layout_prefs()
+        if prefs is None:
+            return
+        prefs["assembly_script_text"] = dict(
+            {s: round(v, 4) for s, v in self._script_margins.items()},
+            size=self._script_pt)
+        save = getattr(self.app, "_save_prefs", None)
+        if callable(save):
+            save()
 
     def _build_script_key(self, parent, before=None):
         """The script's key, under it: a sample of each colour and style and
@@ -1623,7 +1743,9 @@ class AssemblyWindow(object):
             "Edges and highlights snap to speech starts and stops (Shift+G "
             "turns it off); hold Ctrl to place one freely.  Click a tick along "
             "the top or bottom of the waveform to put the insertion point "
-            "on it.  Ctrl+wheel: zoom.  In the text: drag to "
+            "on it.  Ctrl+wheel: zoom; over the script, its text size.  "
+            "Drag the line either side of the script to set its margin, "
+            "double-click it to reset both.  In the text: drag to "
             "highlight, double-click "
             "a word, triple-click its pull, right-click for everything.")),
             fill=True)
@@ -1796,6 +1918,14 @@ class AssemblyWindow(object):
         check(m, "Script key", "", self.toggle_script_key,
               lambda: bool(self._script_key[2].winfo_manager()))
         check(m, "Palette", "Alt+P", self.toggle_palette, self.palette_shown)
+        m.add_separator()
+        cmd(m, "Larger script text", "Ctrl+Shift+.",
+            lambda: self.set_script_size(self._script_pt + 1))
+        cmd(m, "Smaller script text", "Ctrl+Shift+,",
+            lambda: self.set_script_size(self._script_pt - 1))
+        cmd(m, "Reset script text size", "",
+            lambda: self.set_script_size(SCRIPT_PT))
+        cmd(m, "Reset script margins", "", self.reset_script_margins)
         m.add_separator()
         cmd(m, "Zoom in", "T", lambda: self.zoom(1.5))
         cmd(m, "Zoom out", "R", lambda: self.zoom(1 / 1.5))
@@ -7060,6 +7190,10 @@ class AssemblyWindow(object):
             (self.app._s4_redo if shift else self.app._s4_undo)()
         elif ctrl and k.lower() == "y":
             self.app._s4_redo()
+        elif ctrl and shift and k in ("greater", "period"):
+            self.set_script_size(self._script_pt + 1)
+        elif ctrl and shift and k in ("less", "comma"):
+            self.set_script_size(self._script_pt - 1)
         elif ctrl and k.lower() == "c":
             self.copy_words()
         elif ctrl and k in ("Return", "KP_Enter"):
