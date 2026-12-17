@@ -5,7 +5,7 @@ name: Build PostBridge — macOS (Apple Silicon + Intel)
 # Each Mac gets two artifacts, the same app (with the bundled tiny
 # Whisper model) packaged two ways:
 #   PostBridge-mac-arm64-dmg-…  the installer for Apple Silicon (M-series)
-#   PostBridge-mac-intel-dmg-…  the installer for Intel Macs, macOS 13+
+#   PostBridge-mac-intel-dmg-…  the installer for Intel Macs, macOS 13.4+
 #                               (open the .dmg, drag to Applications)
 #   PostBridge-mac-arm64-…      the bare .app, zipped
 #   PostBridge-mac-intel-…
@@ -81,10 +81,14 @@ jobs:
           [[ "$(python -c 'import platform; print(platform.machine())')" == "$MACHINE" ]]
 
       - name: Install Python dependencies
+        # Ready-made wheels only.  Where a library's newest version has none
+        # for this Mac (cryptography, on Intel) pip would compile it here,
+        # against Homebrew's OpenSSL, which only runs on the runner's own
+        # macOS; this way it takes the newest version that has one.
         run: |
           python -m pip install --upgrade pip
           python -m pip install pyinstaller
-          python -m pip install -r requirements.txt
+          python -m pip install --only-binary=:all: -r requirements.txt
 
       - name: NumPy for older macOS (Intel)
         # On this runner pip takes the NumPy built for macOS 14+.  Intel Macs

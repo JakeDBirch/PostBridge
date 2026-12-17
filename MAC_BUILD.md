@@ -50,7 +50,7 @@ them. (Earlier builds shipped them as `ffmpeg-osx-arm64` etc., which the app
 never looked for — every sync then failed with "This file has no audio track".)
 
 The build is for the kind of Mac that makes it. One made on Apple Silicon will
-not launch on an Intel Mac; one made on an Intel Mac needs macOS 13 or later
+not launch on an Intel Mac; one made on an Intel Mac needs macOS 13.4 or later
 (`onnxruntime`'s Intel build does) and runs on Apple Silicon only through
 Rosetta. `macos/check_min_macos.sh` checks that nothing in the app needs a
 newer macOS than it claims.

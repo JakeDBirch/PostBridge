@@ -14,6 +14,11 @@ n=0
 while IFS= read -r -d '' f; do
     file -b "$f" | grep -q "Mach-O" || continue
     rel="${f#"$APP"/}"
+    # tkinterdnd2 carries a library for each kind of Mac and loads its own.
+    case "$rel" in
+        */tkdnd/osx-arm64*) [[ "$ARCH" == "arm64" ]] || continue ;;
+        */tkdnd/osx-x64*)   [[ "$ARCH" == "x86_64" ]] || continue ;;
+    esac
     if ! lipo -archs "$f" | grep -qw "$ARCH"; then
         echo "::error::no $ARCH code in $rel"; bad=1; continue
     fi

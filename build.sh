@@ -86,7 +86,9 @@ echo ""
 echo "Installing dependencies ..."
 "$PY" -m pip install --upgrade pip
 "$PY" -m pip install pyinstaller
-"$PY" -m pip install -r requirements.txt
+# Ready-made wheels only, as CI does: a library compiled here would be tied to
+# this Mac's own macOS and Homebrew.
+"$PY" -m pip install --only-binary=:all: -r requirements.txt
 
 # Intel: pip takes the NumPy built for macOS 14+ when this Mac is new enough;
 # swap in the same version's wheel for older systems, as CI does.

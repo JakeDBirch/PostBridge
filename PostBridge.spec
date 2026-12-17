@@ -234,8 +234,8 @@ if _sys.platform == "darwin":
             # a copy of the app can be traced to the code it was built from.
             "CFBundleVersion": os.environ.get("PB_BUILD_VERSION", "local"),
             "CFBundleName":              "PostBridge",
-            # Intel: onnxruntime's x86_64 build needs macOS 13.  CI checks
+            # Intel: onnxruntime's x86_64 build needs macOS 13.4.  CI checks
             # every binary against this (macos/check_min_macos.sh).
-            "LSMinimumSystemVersion":    "13.0" if _arch == "x64" else "11.0",
+            "LSMinimumSystemVersion":    "13.4" if _arch == "x64" else "11.0",
         },
     )
