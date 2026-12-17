@@ -4,7 +4,7 @@
 
 PostBridge is a desktop tool for post-production teams that reconciles interview transcripts against recordings and exports editor-ready timelines — either as Pro Tools AAF sessions or Premiere/FCP-compatible XML.
 
-Built for **Windows** and **macOS** (Apple Silicon + Intel via Rosetta 2).
+Built for **Windows** and **macOS** (Apple Silicon, and Intel on macOS 13 or later).
 
 ---
 
@@ -15,10 +15,10 @@ Pre-built app bundles are produced manually via [GitHub Actions](https://github.
 1. Go to the **Actions** tab and pick a workflow from the left sidebar:
    - **Build PostBridge — Windows (CPU)** → Windows (x64), CPU only, ~1.2 GB
    - **Build PostBridge — Windows (GPU)** → Windows (x64), NVIDIA CUDA bundled, ~4 GB
-   - **Build PostBridge — macOS (Apple Silicon)** → macOS M1/M2/M3, ~1.2 GB
+   - **Build PostBridge — macOS (Apple Silicon + Intel)** → either kind of Mac, or both; choose when you run it
 2. Click **Run workflow** → wait for the green check
 3. Open the completed run and download the artifact from the **Artifacts** section
-   - **macOS:** take **PostBridge-mac-arm64-dmg-…**, open the `.dmg` inside and drag **PostBridge** onto **Applications**. (The other artifact is the same app as a bare zipped `.app`.)
+   - **macOS:** take **PostBridge-mac-arm64-dmg-…** (M-series Macs) or **PostBridge-mac-intel-dmg-…** (Intel Macs), open the `.dmg` inside and drag **PostBridge** onto **Applications**. (The other artifacts are the same apps as a bare zipped `.app`.)
 
 No Python installation required — everything is bundled. Each workflow ships its build only; nothing else runs in parallel.
 

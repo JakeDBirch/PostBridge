@@ -2,6 +2,12 @@
 
 ---
 
+## December 17, 2026
+
+### macOS: an installer for Intel Macs
+- **PostBridge now has an Intel Mac installer, `PostBridge-mac-intel.dmg`**, beside the Apple Silicon one. It needs macOS 13 or later. Transcription runs on the processor, so expect it to be slower than on an M-series Mac.
+- One run of "Build PostBridge — macOS (Apple Silicon + Intel)" makes both, or choose one.
+
 ## December 16, 2026
 
 ### Stages: one Session Converter button, and the APM report

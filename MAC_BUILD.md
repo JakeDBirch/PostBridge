@@ -49,7 +49,11 @@ ad-hoc signed *before* PyInstaller runs; the spec refuses to build without
 them. (Earlier builds shipped them as `ffmpeg-osx-arm64` etc., which the app
 never looked for — every sync then failed with "This file has no audio track".)
 
-The build is Apple Silicon only; it will not launch on an Intel Mac.
+The build is for the kind of Mac that makes it. One made on Apple Silicon will
+not launch on an Intel Mac; one made on an Intel Mac needs macOS 13 or later
+(`onnxruntime`'s Intel build does) and runs on Apple Silicon only through
+Rosetta. `macos/check_min_macos.sh` checks that nothing in the app needs a
+newer macOS than it claims.
 
 To ship it, make the installer — a disk image with the app beside a shortcut
 to `/Applications` (plain `hdiutil`, nothing to install):
@@ -95,7 +99,8 @@ artifact name carries the same label.
 `python assets/icon/make_icons.py` (needs Pillow; outputs are committed).
 
 **CI equivalent:** `.github/workflows/build-macos-arm.yml` does the same thing
-on a GitHub `macos-15` runner (manual `workflow_dispatch`). `build.sh` was
+on GitHub's `macos-15` (Apple Silicon) and `macos-15-intel` runners (manual
+`workflow_dispatch`; choose both Macs or one). `build.sh` was
 rewritten to mirror it, so a local build and the CI artifact should now
 contain the same thing. If they diverge, that's a bug in one of them.
 

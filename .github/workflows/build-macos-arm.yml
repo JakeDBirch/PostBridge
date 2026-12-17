@@ -1,15 +1,18 @@
-name: Build PostBridge — macOS (Apple Silicon)
+name: Build PostBridge — macOS (Apple Silicon + Intel)
 
 # Manual trigger only — Actions tab → "Build PostBridge — macOS
-# (Apple Silicon)" → Run workflow.  Produces two artifacts, the same
-# app (with the bundled tiny Whisper model) packaged two ways:
-#   PostBridge-mac-arm64-dmg-…  the installer: open the .dmg and drag
-#                               PostBridge to Applications
+# (Apple Silicon + Intel)" → Run workflow, and choose both Macs or one.
+# Each Mac gets two artifacts, the same app (with the bundled tiny
+# Whisper model) packaged two ways:
+#   PostBridge-mac-arm64-dmg-…  the installer for Apple Silicon (M-series)
+#   PostBridge-mac-intel-dmg-…  the installer for Intel Macs, macOS 13+
+#                               (open the .dmg, drag to Applications)
 #   PostBridge-mac-arm64-…      the bare .app, zipped
+#   PostBridge-mac-intel-…
 #
-# Apple Silicon (M-series) Macs only.  Rosetta 2 runs Intel code on
-# Apple Silicon, not the other way round, so this build will NOT launch
-# on an Intel Mac; one would need an x64 build (build.sh on that Mac).
+# The Apple Silicon build will not launch on an Intel Mac.  The Intel build
+# runs on Apple Silicon only through Rosetta, slower, so give each Mac its
+# own.  Each is built, and tested, on a machine of its own kind.
 #
 # ── Signing & notarization ───────────────────────────────────────────────
 # With these repository secrets set (Settings → Secrets and variables →
@@ -31,11 +34,29 @@ name: Build PostBridge — macOS (Apple Silicon)
 
 on:
   workflow_dispatch:
+    inputs:
+      macs:
+        description: Which Macs to build for
+        type: choice
+        default: both
+        options:
+          - both
+          - arm64
+          - intel
 
 jobs:
   build:
-    runs-on: macos-15        # Apple Silicon runner (macos-14 is retired)
+    strategy:
+      fail-fast: false       # one Mac failing shouldn't lose the other's installer
+      matrix:
+        arch: ${{ fromJSON(inputs.macs == 'arm64' && '["arm64"]' || inputs.macs == 'intel' && '["intel"]' || '["arm64","intel"]') }}
+    name: macos (${{ matrix.arch }})
+    # macos-15 is Apple Silicon; macos-15-intel is an Intel machine.
+    runs-on: ${{ matrix.arch == 'intel' && 'macos-15-intel' || 'macos-15' }}
     env:
+      MAC: PostBridge-mac-${{ matrix.arch }}
+      MACHINE: ${{ matrix.arch == 'intel' && 'x86_64' || 'arm64' }}
+      FF_ARCH: ${{ matrix.arch == 'intel' && 'x64' || 'arm64' }}
       HAVE_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
       HAVE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
@@ -53,11 +74,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check this is the Mac it says it is
+        # The app is built for the machine that builds it.
+        run: |
+          echo "runner: $(uname -m); python: $(python -c 'import platform; print(platform.machine())')"
+          [[ "$(python -c 'import platform; print(platform.machine())')" == "$MACHINE" ]]
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install pyinstaller
           python -m pip install -r requirements.txt
+
+      - name: NumPy for older macOS (Intel)
+        # On this runner pip takes the NumPy built for macOS 14+.  Intel Macs
+        # are often held at 13, so swap in the same version's wheel for older
+        # systems.  "Check the oldest macOS" below catches any other library
+        # that needs more than the app claims.
+        if: matrix.arch == 'intel'
+        run: |
+          v="$(python -c 'import numpy; print(numpy.__version__)')"
+          python -m pip download "numpy==$v" --no-deps --only-binary=:all: \
+              --platform macosx_10_13_x86_64 --python-version 3.12 -d "$RUNNER_TEMP/numpy"
+          python -m pip install --force-reinstall --no-deps "$RUNNER_TEMP"/numpy/*.whl
 
       - name: Pre-download Whisper models (tiny only)
         # Bundle just the tiny model so the installer stays small.
@@ -99,18 +138,18 @@ jobs:
         run: |
           echo "::warning::MACOS_CERT_P12_BASE64 not set — ad-hoc signing. Downloaded copies will need right-click → Open."
 
-      - name: Download ffmpeg (macOS ARM64)
+      - name: Download ffmpeg
         # Saved as plain ffmpeg / ffprobe — the names the app looks for
-        # inside the bundle.  Checked to be arm64 and to run; PyInstaller
+        # inside the bundle.  Checked to be this Mac's kind and to run; PyInstaller
         # signs them along with the rest of the bundle.
         run: |
           mkdir -p ffmpeg-bin
           base="https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n7.1-2"
-          curl -fL --retry 3 -o ffmpeg-bin/ffmpeg  "$base/ffmpeg-osx-arm64"
-          curl -fL --retry 3 -o ffmpeg-bin/ffprobe "$base/ffprobe-osx-arm64"
+          curl -fL --retry 3 -o ffmpeg-bin/ffmpeg  "$base/ffmpeg-osx-$FF_ARCH"
+          curl -fL --retry 3 -o ffmpeg-bin/ffprobe "$base/ffprobe-osx-$FF_ARCH"
           chmod +x ffmpeg-bin/ffmpeg ffmpeg-bin/ffprobe
           for b in ffmpeg-bin/ffmpeg ffmpeg-bin/ffprobe; do
-            lipo -archs "$b" | grep -qw arm64 || { echo "::error::$b is not arm64"; exit 1; }
+            lipo -archs "$b" | grep -qw "$MACHINE" || { echo "::error::$b is not $MACHINE"; exit 1; }
             "$b" -version | head -1
           done
 
@@ -153,6 +192,13 @@ jobs:
             macos/verify_signing.sh dist/PostBridge.app
           fi
 
+      - name: Check the oldest macOS it runs on (Intel)
+        # Every binary in the app says the oldest macOS it loads on.  None may
+        # need more than the app's own LSMinimumSystemVersion, or it would
+        # install on an older Mac and then fail to start.
+        if: matrix.arch == 'intel'
+        run: macos/check_min_macos.sh dist/PostBridge.app x86_64
+
       - name: Self-test a copy of the built app (bundled ffmpeg only)
         # Runs the real app binary in --self-test mode: finds ffmpeg and
         # ffprobe inside the bundle (PATH and Homebrew are ignored, so the
@@ -189,7 +235,7 @@ jobs:
             | plutil -p - || codesign -d --entitlements - dist/PostBridge.app/Contents/MacOS/PostBridge
 
       - name: Zip .app (preserving macOS metadata)
-        run: ditto -c -k --keepParent dist/PostBridge.app PostBridge-mac-arm64.zip
+        run: ditto -c -k --keepParent dist/PostBridge.app $MAC.zip
 
       - name: Notarize and staple
         if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY == 'true'
@@ -199,7 +245,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
-          out="$(xcrun notarytool submit PostBridge-mac-arm64.zip "${auth[@]}" \
+          out="$(xcrun notarytool submit $MAC.zip "${auth[@]}" \
                  --wait --timeout 2h --output-format json)" || true
           echo "$out"
           status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
@@ -213,8 +259,8 @@ jobs:
           xcrun stapler validate dist/PostBridge.app
           # Re-zip so the download carries the stapled ticket (opens
           # without a warning even offline).
-          rm PostBridge-mac-arm64.zip
-          ditto -c -k --keepParent dist/PostBridge.app PostBridge-mac-arm64.zip
+          rm $MAC.zip
+          ditto -c -k --keepParent dist/PostBridge.app $MAC.zip
 
       - name: Notarization skipped
         if: env.HAVE_CERT == 'true' && env.HAVE_NOTARY != 'true'
@@ -227,7 +273,7 @@ jobs:
         # Gatekeeper accepts it.
         run: |
           rm -rf "$RUNNER_TEMP/unzipped"
-          ditto -x -k PostBridge-mac-arm64.zip "$RUNNER_TEMP/unzipped"
+          ditto -x -k $MAC.zip "$RUNNER_TEMP/unzipped"
           app="$RUNNER_TEMP/unzipped/PostBridge.app"
           codesign --verify --deep --strict "$app"
           if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
@@ -250,7 +296,7 @@ jobs:
         # The app (already stapled, when notarized) beside a shortcut to
         # /Applications.  The image is signed with the Developer ID too
         # when there is one; the app inside is copied, never re-signed.
-        run: macos/make_dmg.sh dist/PostBridge.app PostBridge-mac-arm64.dmg
+        run: macos/make_dmg.sh dist/PostBridge.app $MAC.dmg
 
       - name: Notarize and staple the installer
         # The image gets a ticket of its own, so a downloaded .dmg opens
@@ -262,7 +308,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
-          out="$(xcrun notarytool submit PostBridge-mac-arm64.dmg "${auth[@]}" \
+          out="$(xcrun notarytool submit $MAC.dmg "${auth[@]}" \
                  --wait --timeout 2h --output-format json)" || true
           echo "$out"
           status="$(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
@@ -272,20 +318,20 @@ jobs:
             [[ -n "$subid" ]] && xcrun notarytool log "$subid" "${auth[@]}" || true
             exit 1
           fi
-          xcrun stapler staple PostBridge-mac-arm64.dmg
-          xcrun stapler validate PostBridge-mac-arm64.dmg
+          xcrun stapler staple $MAC.dmg
+          xcrun stapler validate $MAC.dmg
 
       - name: Self-test the installer as a user would use it
         # Mount the image, check what is on it, drag the app out (a copy)
         # and run that -- so anything the image loses fails here.
         run: |
           if [[ "$HAVE_CERT" == "true" && "$HAVE_NOTARY" == "true" ]]; then
-            spctl --assess --type open --context context:primary-signature --verbose=4 PostBridge-mac-arm64.dmg
+            spctl --assess --type open --context context:primary-signature --verbose=4 $MAC.dmg
           fi
           mnt="$RUNNER_TEMP/dmg-mount"
           rm -rf "$mnt" "$RUNNER_TEMP/from-dmg"
           mkdir -p "$mnt" "$RUNNER_TEMP/from-dmg"
-          hdiutil attach PostBridge-mac-arm64.dmg -nobrowse -readonly -mountpoint "$mnt"
+          hdiutil attach $MAC.dmg -nobrowse -readonly -mountpoint "$mnt"
           trap 'hdiutil detach "$mnt" -force || true' EXIT
           ls -la "$mnt"
           [[ "$(readlink "$mnt/Applications")" == "/Applications" ]]
@@ -306,16 +352,16 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: PostBridge-mac-arm64-dmg-${{ env.PB_BUILD_VERSION }}
-          path: PostBridge-mac-arm64.dmg
+          name: ${{ env.MAC }}-dmg-${{ env.PB_BUILD_VERSION }}
+          path: ${{ env.MAC }}.dmg
           retention-days: 5
           compression-level: 0        # a .dmg is already compressed
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PostBridge-mac-arm64-${{ env.PB_BUILD_VERSION }}
-          path: PostBridge-mac-arm64.zip
+          name: ${{ env.MAC }}-${{ env.PB_BUILD_VERSION }}
+          path: ${{ env.MAC }}.zip
           retention-days: 5
 
       - name: Clean up keychain

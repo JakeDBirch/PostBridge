@@ -88,6 +88,18 @@ echo "Installing dependencies ..."
 "$PY" -m pip install pyinstaller
 "$PY" -m pip install -r requirements.txt
 
+# Intel: pip takes the NumPy built for macOS 14+ when this Mac is new enough;
+# swap in the same version's wheel for older systems, as CI does.
+if [[ "$ARCH" == "x86_64" ]]; then
+    NPV="$("$PY" -c 'import numpy; print(numpy.__version__)')"
+    NPD="$(mktemp -d)"
+    "$PY" -m pip download "numpy==$NPV" --no-deps --only-binary=:all: \
+        --platform macosx_10_13_x86_64 \
+        --python-version "$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" -d "$NPD"
+    "$PY" -m pip install --force-reinstall --no-deps "$NPD"/*.whl
+    rm -rf "$NPD"
+fi
+
 # ── Pre-download Whisper models ───────────────────────────────────────────────
 # Bundles `tiny` only (~75 MB); every larger size downloads on demand at
 # runtime.  The spec picks up models/ automatically when it exists.
