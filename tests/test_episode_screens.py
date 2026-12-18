@@ -201,14 +201,30 @@ def test_a_scan_that_ends_after_you_left_leaves_you_where_you_are(
     monkeypatch.setattr(EP, "scan", _slow_scan)
     app._ep_scan()
     _pump(app, 3)
-    app._home()
     if closed:
         app._ep = None
+        app._home()
+    else:
+        app._ep_launch_music()            # another screen of the project
     _pump(app, 3)
     finish.set()
     assert _wait(app, done.is_set)
     _pump(app, 10)
-    assert app.workflow is None
+    if closed:
+        assert app.workflow is None
+    else:
+        assert app._mr_list.winfo_exists()
+
+    # Home is the project's page: a scan that ends there shows on it.
+    if not closed:
+        finish.clear(); done.clear()
+        app._ep_scan(); _pump(app, 3)
+        app._home(); _pump(app, 3)
+        mark = app._ep_review_mark
+        finish.set()
+        assert _wait(app, done.is_set)
+        _pump(app, 10)
+        assert app.workflow == "episode" and app._ep_review_mark is not mark
     assert not app._errors, "\n".join(app._errors)
 
 

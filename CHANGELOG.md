@@ -4,6 +4,11 @@
 
 ## December 18, 2026
 
+### Home is the project
+- **With a project open, HOME goes to the project's page**, where the stages are. The page of workflow tiles is gone; Back from Session Converter, Format Script and the rest lands on the project too.
+- **FORMAT SCRIPT** is a row under Stages, and **LOAD PROJECT FOLDER…** and **OPEN PROJECT…** are at the top right of the project's page, for getting to another project.
+- With no project open, Home is still the two ways into one.
+
 ### Session Converter: cameras stack before they are synced too
 - **A source's cameras stack under every clip whether or not the source has been synced.** Built before its sync was run, a three-camera source came out as camera 1 under the first clip, camera 2 under the second and camera 3 under all the rest.
 - **BUILD XML stops at a source ticked for sync that hasn't been synced** and names it. Its picture would be cut as if camera and recording started together. Build anyway is still there.

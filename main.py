@@ -849,11 +849,21 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         # Clear AAF pool so re-entering the workflow starts blank
         self._aaf_video_paths = []
         self._aaf_audio_paths = []
+        # With a project open, Home is the project: its page is where every
+        # stage starts.  One whose folders were never looked through is
+        # still being set up.
+        _ep = getattr(self, "_ep", None)
+        if _ep:
+            self.workflow = "episode"
+            if _ep.get("media") or _ep.get("file_path"):
+                self._ep_view()
+            else:
+                self._ep_folders()
+            return
         self._clear()
         tk.Frame(self.body, bg=BG, height=30).pack()
 
-        tk.Label(self.body, text="Choose a workflow"
-                 if getattr(self, "_ep", None) else "Start with a project",
+        tk.Label(self.body, text="Start with a project",
                  font=FBT, bg=BG, fg=SUB).pack(pady=(0, 16))
 
         # The "Resume last project" row that used to sit here is gone.  It
@@ -874,69 +884,23 @@ class App(EpisodeWorkflowMixin, AafWorkflowMixin, PqWorkflowMixin, RefineMixin,
         _ARR_FONT   = (_SANS, 20, "bold")
         hover_bg    = "#303030"
 
-        # With no project loaded the home page is two doors into one; the
-        # workflows follow once a project is open, and run on it.
-        _ep = getattr(self, "_ep", None)
-        if not _ep:
-            workflows = [
-                ("Load project folder",
-                 "episode",
-                 "Choose an episode's folder and say where its audio and "
-                 "video are. PostBridge finds the interview recordings and "
-                 "camera footage and carries them into every workflow. A "
-                 "folder that already holds a project opens as it was left.",
-                 True),
-                ("Open project",
-                 "open_project",
-                 "Open a project's file (.pb_episode.json): its folders, "
-                 "sources and every stage's saved work.",
-                 True),
-            ]
-        else:
-            workflows = [
-                ("Project  \u2014  {}".format(_ep.get("title", "")),
-                 "episode",
-                 "The open project: its sources, cameras, folders and stages.",
-                 True),
-                ("Pull Quotes",
-                 "pull_quotes",
-                 "Transcribe interview sessions, browse the transcripts, and "
-                 "copy passages as ready-to-paste [TOKEN in-out] blocks for "
-                 "your script.",
-                 HAS_WHISPER),
-                ("Format Script",
-                 "script_formatter",
-                 "Build [PART], [VO] and [TOKEN in-out] blocks and copy them "
-                 "into your script.",
-                 True),
-                ("Reconcile Script \u2192 Session",
-                 "script_session",
-                 "Whisper-reconcile a script and export as AAF or XML \u2014 "
-                 "format is chosen at the export step.",
-                 HAS_WHISPER),
-                ("Session Converter",
-                 "session_converter",
-                 "Between Pro Tools and Premiere, either way: a Pro Tools "
-                 "session (or an AAF from it) becomes an XML with its video "
-                 "matched underneath, and a Premiere project becomes an AAF "
-                 "of a sequence's audio.",
-                 HAS_AAF),
-                ("Music Report",
-                 "music_report",
-                 "Read the project's Pro Tools session or Premiere project "
-                 "and list every APM track on its tracks, stems folded into "
-                 "one, as rows ready to paste into APM's reporting sheet.",
-                 True),
-            ]
-            other = tk.Frame(cards_frame, bg=BG)
-            other.pack(fill="x", pady=(0, 10))
-            tk.Label(other, text="Another project:", font=_DESC_FONT, bg=BG,
-                     fg=SUB).pack(side="left", padx=(0, 10))
-            self._btn(other, "LOAD PROJECT FOLDER\u2026", self._ep_start,
-                      small=True).pack(side="left", padx=(0, 6))
-            self._btn(other, "OPEN PROJECT\u2026", self._ep_open_project,
-                      small=True).pack(side="left")
-        _compact = bool(_ep)
+        # The home page is two doors into a project.  With one open, Home
+        # is the project's own page (above), where its stages are.
+        workflows = [
+            ("Load project folder",
+             "episode",
+             "Choose an episode's folder and say where its audio and "
+             "video are. PostBridge finds the interview recordings and "
+             "camera footage and carries them into every workflow. A "
+             "folder that already holds a project opens as it was left.",
+             True),
+            ("Open project",
+             "open_project",
+             "Open a project's file (.pb_episode.json): its folders, "
+             "sources and every stage's saved work.",
+             True),
+        ]
+        _compact = False
 
         for title, wf_key, desc, available in workflows:
             card = tk.Frame(cards_frame, bg=SURF,

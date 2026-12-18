@@ -159,8 +159,15 @@ def test_the_screen_shows_and_copies_the_rows(tmp_path, monkeypatch):
         assert "Music Report" not in _tiles()
         import episode as EP
         app._ep = EP.new_episode(str(tmp_path))
+        # One whose folders were never looked through is still being set up.
         app._home()
-        assert "Music Report" in _tiles() and "Session Converter" in _tiles()
+        assert "LOOK THROUGH THE FOLDERS \u2192" in _tiles()
+        app._ep["file_path"] = str(tmp_path / ("x" + EP.EPISODE_EXT))
+        app._home()
+        # With a project open, Home is the project's page and its stages.
+        assert app.workflow == "episode"
+        assert "APM REPORT" in _tiles() and "SESSION CONVERTER" in _tiles()
+        assert "FORMAT SCRIPT" in _tiles() and "Another project:" in _tiles()
         app._ep = None
         app._music_report(ptx)
         app.update()

@@ -79,7 +79,7 @@ The three workflows below each used to keep their own file and their own media l
 
 ### Choose the folder once
 
-The home screen starts with two buttons and nothing else. **Load project folder** takes an episode's folder; **Open project** takes a project's own file (`.pb_episode.json`). Once a project is open, the home screen lists the workflows — Pull Quotes, Format Script, Script → Session, Session Converter, Music Report — and Pull Quotes, Script → Session and the Session Converter run on the open project: its sessions, its script, its pool.
+The home screen starts with two buttons and nothing else. **Load project folder** takes an episode's folder; **Open project** takes a project's own file (`.pb_episode.json`). Once a project is open, **HOME** is the project's own page: its **STAGES** card starts every workflow — Pull Quotes, Script → Session, Format Script, Session Converter, APM Report — on the project's sessions, script and pool. **LOAD PROJECT FOLDER…** and **OPEN PROJECT…** at the top right of that page open another project.
 
 A folder loaded for the first time asks where its **audio folder** (interview recordings) and **video folder** (camera footage) are, with a first guess from the folders' names. Only those folders are looked through for each kind; a recording or camera file elsewhere is listed under *Outside the audio and video folders* and can be brought in from there. Leave either as the whole project folder to look everywhere. A project that was saved opens as it was left and is not asked again; **FOLDERS…** on the project page changes them and looks through the folder again.
 
@@ -138,7 +138,7 @@ Pull Quotes auto-discovers an editorial project root by walking up from your scr
 
 ### Step 1 — Create or open a project
 
-From the home screen, choose **PULL QUOTES**. Drop a folder, open an existing project JSON, or start a new one.
+On the project's page, choose **PULL QUOTES**. Drop a folder, open an existing project JSON, or start a new one.
 
 ### Step 2 — Add interview sessions
 
@@ -168,7 +168,7 @@ Paste straight into your PostBridge script. Timecodes are Whisper-precise — no
 
 For when you have a draft script in plain prose, a Google Doc, a Word file, etc., and need to convert it into PostBridge's bracketed markup before reconciling.
 
-From the home screen, choose **FORMAT SCRIPT**. The view is a set of cards:
+On the project's page, choose **FORMAT SCRIPT**. The view is a set of cards:
 
 ### Format reference
 

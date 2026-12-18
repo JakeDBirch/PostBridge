@@ -446,9 +446,16 @@ class EpisodeWorkflowMixin:
                 text="Measuring {} of {}: {}".format(done, total, name)))
 
         def _back():
-            # Only if this screen is still up: the user may have moved on while
-            # it looked, and this would wipe wherever they are now.
-            if self._ep is ep and status.winfo_exists():
+            # Only if this screen is still up, or the project's own page
+            # (Home goes there): the user may have moved on while it
+            # looked, and this would wipe wherever they are now.
+            def _up(w):
+                try:
+                    return w is not None and bool(w.winfo_exists())
+                except tk.TclError:
+                    return False
+            if self._ep is ep and (_up(status) or _up(
+                    getattr(self, "_ep_review_mark", None))):
                 self._ep_view()
 
         def _run():
@@ -505,7 +512,16 @@ class EpisodeWorkflowMixin:
                   ).pack(side="right", padx=(0, 6))
         self._btn(hdr, "FOLDERS…", self._ep_folders, small=True
                   ).pack(side="right", padx=(0, 6))
-        tk.Label(self.body, text=ep["root"], font=FB, bg=BG, fg=SUB).pack(anchor="w")
+        where = tk.Frame(self.body, bg=BG)
+        where.pack(fill="x")
+        tk.Label(where, text=ep["root"], font=FB, bg=BG, fg=SUB).pack(side="left")
+        # Home is this page, so the way to another project is here.
+        self._btn(where, "OPEN PROJECT\u2026", self._ep_open_project,
+                  small=True).pack(side="right")
+        self._btn(where, "LOAD PROJECT FOLDER\u2026", self._ep_start,
+                  small=True).pack(side="right", padx=(0, 6))
+        tk.Label(where, text="Another project:", font=FB, bg=BG,
+                 fg=SUB).pack(side="right", padx=(0, 10))
         self._ep_summary = tk.Label(self.body, text=self._ep_summary_text(),
                                     font=FB, bg=BG, fg=SUB)
         self._ep_summary.pack(anchor="w", pady=(2, 8))
@@ -633,6 +649,10 @@ class EpisodeWorkflowMixin:
              os.path.basename(links.get("script") or "")
              or "choose the script when you open it",
              self._ep_launch_s2s),
+            ("FORMAT SCRIPT",
+             "build [PART], [VO] and [TOKEN in-out] blocks to copy into "
+             "the script",
+             self._script_formatter),
             ("SESSION CONVERTER",
              self._ep_converter_note(self._ep_converter_way()),
              self._ep_launch_converter),
