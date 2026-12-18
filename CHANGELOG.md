@@ -4,6 +4,12 @@
 
 ## December 18, 2026
 
+### Session Converter: cameras stack before they are synced too
+- **A source's cameras stack under every clip whether or not the source has been synced.** Built before its sync was run, a three-camera source came out as camera 1 under the first clip, camera 2 under the second and camera 3 under all the rest.
+- **BUILD XML stops at a source ticked for sync that hasn't been synced** and names it. Its picture would be cut as if camera and recording started together. Build anyway is still there.
+
+## December 18, 2026
+
 ### Assembly: the palette is a strip between the script and the track
 - **The palette runs across the whole window, between the script and the waveform**, where it was a column beside the script. The script has its full width back whether the palette is shown or not. View > Palette (Alt+P) still shows and hides it.
 - **The sections' titles are one row along its top.** Click a title to open its section as a row of buttons under them, its name at the left; click it again to fold it. Several can be open at once, and each stays as you left it.

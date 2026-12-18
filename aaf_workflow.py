@@ -257,6 +257,13 @@ def missing_video_markers(missing, video_intervals, merge_gap_secs=1.0):
     return out
 
 
+def stacks_angles(paths, mode):
+    """Do a source's video files play together, one track each, under
+    every clip?  Yes for two or more unless the source is "sequential"
+    (one file after another, a clip each).  Being synced has no say."""
+    return bool(paths) and len(paths) > 1 and mode != "sequential"
+
+
 def natural_key(name):
     """Sort key putting 'Part 2' before 'Part 10'."""
     return [int(t) if t.isdigit() else t
@@ -6109,8 +6116,27 @@ class AafWorkflowMixin:
             if not messagebox.askyesno("Incomplete Assignments", _pmsg):
                 return
 
+        # A source ticked for sync that was never synced has no offset: its
+        # picture would be cut as if camera and recording started together.
+        _unsynced = [
+            b for b in self._aaf_sources
+            if b in source_video
+            and self._aaf_needs_sync_vars.get(b, tk.BooleanVar()).get()
+            and not self._aaf_source_sync_vars.get(b, tk.BooleanVar()).get()]
+        if _unsynced and not messagebox.askyesno(
+                "Not synced yet",
+                "{} marked for sync {} not been synced:\n\n  {}\n\n"
+                "The picture would be cut as if each camera and its "
+                "recording started at the same moment, which is almost "
+                "never so.\n\nBuild the XML anyway?".format(
+                    "This source" if len(_unsynced) == 1 else "These sources",
+                    "has" if len(_unsynced) == 1 else "have",
+                    "\n  ".join(_unsynced[:8])
+                    + ("\n  …" if len(_unsynced) > 8 else "")),
+                default="no", icon="warning"):
+            return
+
         # Build per-source sync offset (seconds) and reference audio path.
-        # Also track which sources have been sync'd (affects multi-file build logic).
         source_offset     = {}
         source_syncaudio  = {}
         source_sync_done  = set()
@@ -6204,13 +6230,16 @@ class AafWorkflowMixin:
             # entry on its own track_name so build_xml_from_pt renders
             # them as stacked <track>s; the sync audio path is attached
             # only to angle 1 to avoid triplicating the audio.
-            _stack = (_paths and base in source_sync_done and len(_paths) > 1)
+            # Whether they stack is the source's own setting (simultaneous
+            # unless said to be sequential), not whether it has been synced:
+            # three cameras of one take, built before their sync was run,
+            # came out as camera 1 under the first clip, camera 2 under the
+            # second and camera 3 under all the rest.
+            _stack = stacks_angles(_paths, self._aaf_multi_mode(base))
 
             if _paths:
                 if _stack:
                     vp = _paths[0]
-                elif base in source_sync_done and len(_paths) > 1:
-                    vp = _paths[0]   # unreachable — _stack covers this
                 else:
                     _idx = _occ_count.get(base, 0)
                     vp   = _paths[min(_idx, len(_paths) - 1)]
