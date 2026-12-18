@@ -155,6 +155,7 @@ SCRIPT_MIN_PX = 240   # the margins never squeeze the text narrower than this
 SCRIPT_HOLD_S = 4.0   # the script stops following this long after you scroll it
 SCRIPT_BAND = (0.12, 0.7)   # the lit word may sit anywhere in this band of
 SCRIPT_AT   = 0.3           # the pane; outside it, it is scrolled back to here
+SCRIPT_ROW_PX = 2           # holding its row: the lit word's line is this near it
 SEL_PAD     = 0.15    # a highlight's edge sits at most this far outside its word
                       # (halfway to the next word, if that is nearer)
 TX_PARA_CHARS = 600   # a pull with no script starts a new paragraph after this much,
@@ -216,7 +217,7 @@ SNAP_TICKS_PPS = 10       # no ticks zoomed out past this: they cluster too clos
 _MONITOR = {"follow": False, "preroll_on": True, "preroll_s": 2.0,
             "return_on": True, "script": True, "nudge_s": 0.1,
             "skip_cuts": True, "normalize": True, "snap": True,
-            "script_only": False}
+            "script_only": False, "script_row": False}
 _PREROLLS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0)
 
 
@@ -322,7 +323,7 @@ def _norm_gain(pcm):
 _MONITOR_TYPES = {"follow": bool, "preroll_on": bool, "preroll_s": float,
                   "return_on": bool, "script": bool, "nudge_s": float,
                   "skip_cuts": bool, "normalize": bool, "snap": bool,
-                  "script_only": bool}
+                  "script_only": bool, "script_row": bool}
 VIEWS_KEPT = 40       # episodes whose Assembly place the prefs remember
 
 
@@ -1679,6 +1680,8 @@ class AssemblyWindow(object):
                               self.toggle_follow, toggle=True)
         self.script_key = key(p, "Script follows words", "Alt+F",
                               self.toggle_script_follow, toggle=True)
+        self.script_row_key = key(p, "Script holds its row", "",
+                                  self.toggle_script_row, toggle=True)
         self.skip_key = key(p, "Skip edits", "Shift+S",
                             self.toggle_skip_cuts, toggle=True)
 
@@ -1978,6 +1981,8 @@ class AssemblyWindow(object):
               lambda: self.follow_key.on)
         check(m, "Script follows words", "Alt+F", self.toggle_script_follow,
               lambda: self.script_key.on)
+        check(m, "Script holds its row", "", self.toggle_script_row,
+              lambda: self.script_row_key.on)
         check(m, "Skip edits", "Shift+S", self.toggle_skip_cuts,
               lambda: self.skip_key.on)
 
@@ -3621,6 +3626,8 @@ class AssemblyWindow(object):
         """Keep the script on the words being said: when `index` leaves
         the middle band of the pane, glide it back to a third of the way
         down -- unless the script was scrolled by hand a moment ago.
+        Holding its row (toggle_script_row) the band is that one row: the
+        script moves up a line each time the words go on to the next.
         Costs one bbox while the word is in the band."""
         if not _MONITOR["script"] or \
                 time.monotonic() - self._touched_at < SCRIPT_HOLD_S:
@@ -3630,14 +3637,21 @@ class AssemblyWindow(object):
         if h < 40:
             return
         box = t.bbox(index)
-        if box is not None and SCRIPT_BAND[0] * h <= box[1] <= SCRIPT_BAND[1] * h:
+        row = _MONITOR["script_row"]
+        at = int(SCRIPT_AT * h)
+        if box is not None and (
+                abs(box[1] - at) <= SCRIPT_ROW_PX if row else
+                SCRIPT_BAND[0] * h <= box[1] <= SCRIPT_BAND[1] * h):
             return
-        try:
-            dy = t.count("@0,0", index, "ypixels")
-        except tk.TclError:
-            return
-        dy = (dy[0] if isinstance(dy, tuple) else dy) or 0
-        shift = int(dy - SCRIPT_AT * h)
+        if row and box is not None:
+            shift = box[1] - at          # to the pixel: it must come to rest
+        else:
+            try:
+                dy = t.count("@0,0", index, "ypixels")
+            except tk.TclError:
+                return
+            dy = (dy[0] if isinstance(dy, tuple) else dy) or 0
+            shift = int(dy - at)
         if self._scroll_after is not None:
             try:
                 self.win.after_cancel(self._scroll_after)
@@ -7033,6 +7047,22 @@ class AssemblyWindow(object):
             if self._lit_range is not None:
                 self._follow_script(self._lit_range[0])
 
+    def toggle_script_row(self):
+        """The script moving a line at a time, so the words being said are
+        always on the same row of the pane -- or only when they leave the
+        middle of it.  On, it turns the following on with it."""
+        _MONITOR["script_row"] = not _MONITOR["script_row"]
+        if _MONITOR["script_row"]:
+            _MONITOR["script"] = True
+        self._show_monitor()
+        self._touched_at = 0.0
+        if self._lit_range is not None:
+            self._follow_script(self._lit_range[0])
+        self.status.config(fg=SUB, text=(
+            "Script holds its row: it moves up a line as each line is said"
+            if _MONITOR["script_row"] else
+            "Script moves when the words leave the middle of the pane"))
+
     def toggle_preroll(self):
         _MONITOR["preroll_on"] = not _MONITOR["preroll_on"]
         self._show_monitor()
@@ -7060,6 +7090,7 @@ class AssemblyWindow(object):
         self.return_key.set_on(not _MONITOR["return_on"])
         self.follow_key.set_on(_MONITOR["follow"])
         self.script_key.set_on(_MONITOR["script"])
+        self.script_row_key.set_on(_MONITOR["script_row"])
         self.skip_key.set_on(_MONITOR["skip_cuts"])
         self.norm_key.set_on(_MONITOR["normalize"])
         self.snap_key.set_on(_MONITOR["snap"])

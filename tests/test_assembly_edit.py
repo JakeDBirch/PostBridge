@@ -683,6 +683,48 @@ def test_script_follows_the_lit_word_and_holds_off_after_a_scroll(view):
     assert t.yview()[0] == y0
 
 
+def test_script_holding_its_row_moves_a_line_at_a_time(view, monkeypatch):
+    import assembly_view
+    app, win = view
+    text = " ".join("word{}".format(i) for i in range(40))
+    app.results = [dict(order=o, token="GUEST", status="ok", part_index=0,
+                        segments=[(10.0 * o, 10.0 * o + 4.0)], quote_text=text)
+                   for o in range(1, 41)]
+    app._rv = []
+    for r in app.results:
+        e = {"res": r, "skip_var": _Var(False), "accepted_flag": [False]}
+        e["accept_fn"] = _accept_for(app, e)
+        app._rv.append(e)
+    app.results[20]["words"] = [
+        {"word": "word{}".format(i), "start": 210.0 + 0.1 * i,
+         "end": 210.0 + 0.1 * i + 0.08} for i in range(40)]
+    monkeypatch.setitem(assembly_view._MONITOR, "script", False)
+    monkeypatch.setitem(assembly_view._MONITOR, "script_row", False)
+    win.set_script_size(20)                # the pull wraps over several rows
+    win.refresh()
+    app.update()
+    win.toggle_script_row()
+    assert assembly_view._MONITOR["script"]            # it is a following
+    c, t = win.clips[20], win.text
+    at = int(assembly_view.SCRIPT_AT * t.winfo_height())
+    tops, rows = set(), set()
+    for i in range(40):
+        win._touched_at = 0.0
+        win.set_insert(c.start + 0.1 * i + 0.02)
+        _settle(app, 0.3)
+        box = t.bbox(win._lit_range[0])
+        assert abs(box[1] - at) <= assembly_view.SCRIPT_ROW_PX, i
+        tops.add(t.yview()[0])
+        rows.add(t.count("b21.first", win._lit_range[0], "ypixels"))
+    assert len(rows) > 2 and len(tops) == len(rows)    # moved once a row, no more
+    # Off: back to moving only when the words leave the middle.
+    win.toggle_script_row()
+    y0 = t.yview()[0]
+    win.set_insert(c.start + 0.02)
+    _settle(app, 0.3)
+    assert t.yview()[0] == y0
+
+
 def test_undo_clears_the_pulls_accepted_flag(view):
     app, win = view
     e = app._rv[0]
