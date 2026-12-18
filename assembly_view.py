@@ -1346,10 +1346,12 @@ class AssemblyWindow(object):
         for seq in ("<Alt-a>", "<Alt-A>"):
             self.win.bind(keys.seq(seq), lambda e: (self.fit(), "break")[1])
         # The script keeping up with the words: Alt+F, beside Shift+F for
-        # the track keeping up with the playhead.
+        # the track keeping up with the playhead.  With Shift as well, it
+        # holds its row (by the Shift key: Caps Lock sends a capital too).
         for seq in ("<Alt-f>", "<Alt-F>"):
-            self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_follow(),
-                                          "break")[1])
+            self.win.bind(keys.seq(seq), lambda e: ((
+                self.toggle_script_row if e.state & 0x0001
+                else self.toggle_script_follow)(), "break")[1])
         # The script as written, or set against what was said.
         for seq in ("<Alt-s>", "<Alt-S>"):
             self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_only(),
@@ -1680,7 +1682,7 @@ class AssemblyWindow(object):
                               self.toggle_follow, toggle=True)
         self.script_key = key(p, "Script follows words", "Alt+F",
                               self.toggle_script_follow, toggle=True)
-        self.script_row_key = key(p, "Script holds its row", "",
+        self.script_row_key = key(p, "Script holds its row", "Shift+Alt+F",
                                   self.toggle_script_row, toggle=True)
         self.skip_key = key(p, "Skip edits", "Shift+S",
                             self.toggle_skip_cuts, toggle=True)
@@ -1981,7 +1983,7 @@ class AssemblyWindow(object):
               lambda: self.follow_key.on)
         check(m, "Script follows words", "Alt+F", self.toggle_script_follow,
               lambda: self.script_key.on)
-        check(m, "Script holds its row", "", self.toggle_script_row,
+        check(m, "Script holds its row", "Shift+Alt+F", self.toggle_script_row,
               lambda: self.script_row_key.on)
         check(m, "Skip edits", "Shift+S", self.toggle_skip_cuts,
               lambda: self.skip_key.on)
@@ -7276,7 +7278,8 @@ class AssemblyWindow(object):
         if keys.IS_MAC and e.state & ALT_MASK:
             # Option changes the character a key types (Option+A is å), so
             # the <Option-a> bindings may not see these.
-            fn = {"a": self.fit, "f": self.toggle_script_follow,
+            fn = {"a": self.fit, "f": (self.toggle_script_row if shift
+                                       else self.toggle_script_follow),
                   "s": self.toggle_script_only}.get(keys.option_letter(e))
             if fn is not None:
                 fn()

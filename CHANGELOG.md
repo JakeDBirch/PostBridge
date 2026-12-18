@@ -5,7 +5,7 @@
 ## December 18, 2026
 
 ### Assembly: the script can hold its row
-- **Script holds its row** (View menu, and the palette) keeps the words being said on one row of the script pane, about a third of the way down. Each time they go on to the next line the page glides up one line, so the lit word moves left to right along the same row and never down the page.
+- **Script holds its row** (Shift+Alt+F, the View menu, and the palette) keeps the words being said on one row of the script pane, about a third of the way down. Each time they go on to the next line the page glides up one line, so the lit word moves left to right along the same row and never down the page.
 - It turns Script follows words on with it. Off, the script moves as before: only when the words leave the middle of the pane.
 - Scrolling the script yourself still holds it still for four seconds, and the choice is remembered.
 - The first lines and the last lines of the script can't be brought to that row, as the page stops at its ends.

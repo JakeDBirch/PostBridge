@@ -151,6 +151,20 @@ def test_shift_f_follows_the_playhead_and_alt_f_the_script(view):
     win.cv.event_generate("<Alt-f>", when="now")
     app.update()
     assert assembly_view._MONITOR["script"] is script
+    # Shift+Alt+F: the script holds its row, and Alt+F's own choice is left.
+    row = assembly_view._MONITOR["script_row"]
+    try:
+        assembly_view._MONITOR["script_row"] = True
+        win.cv.event_generate("<Alt-F>", state=0x20001, when="now")
+        app.update()
+        assert assembly_view._MONITOR["script_row"] is False
+        assert assembly_view._MONITOR["script"] is script
+        win.cv.event_generate("<Alt-F>", state=0x20001, when="now")
+        app.update()
+        assert assembly_view._MONITOR["script_row"] is True
+    finally:
+        assembly_view._MONITOR["script_row"] = row
+        assembly_view._MONITOR["script"] = script
     assert len(app._s4_undo_stack) == undo
     _key(app, win.cv, "Return")                   # the surrounding audio
     assert assembly_view._MONITOR["script"] is script and win.excised
