@@ -171,6 +171,56 @@ def _under(relpath, folder):
     return not folder or (relpath.lower() + "/").startswith(folder.lower() + "/")
 
 
+def folder_media(ep):
+    """What is in the episode's audio and video folders right now:
+    {"video": [paths], "audio": [paths], "mix": path or None}, absolute and
+    in name order.  Read from the disk, not from the last scan, so a mix
+    bounced a minute ago is there.  Nothing is measured.
+
+    Recordings and mixes only: Pro Tools' own copies, library music and
+    effects, and what the user put aside are left out.  All empty until the
+    folders have been said (set_folders)."""
+    out = {"video": [], "audio": [], "mix": None}
+    folders = ep.get("folders")
+    if not folders:
+        return out
+    root = ep["root"]
+    excluded = set(ep.get("excluded") or [])
+    included = set(ep.get("included") or [])
+    mixes = []
+    for kind in ("video", "audio"):
+        top = os.path.join(root, folders.get(kind) or "")
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fn in sorted(filenames):
+                if fn.startswith("._") or not is_media(fn):
+                    continue
+                if ("video" if is_video(fn) else "audio") != kind:
+                    continue
+                full = os.path.join(dirpath, fn)
+                r = os.path.relpath(full, root).replace("\\", "/")
+                if r in excluded:
+                    continue
+                status = None if r in included else classify_path(r)[0]
+                if status in ("noise", "pt_copy"):
+                    continue
+                out[kind].append(os.path.normpath(full))
+                if status == "mix":
+                    mixes.append(os.path.normpath(full))
+    if mixes:
+        def _mtime(p):
+            try:
+                return os.path.getmtime(p)
+            except OSError:
+                return 0.0
+        # "FOR VID" in the name first, then the one made last.
+        mixes.sort(key=lambda p: (
+            0 if re.search(r"for[\s_-]*vid", os.path.basename(p), re.I) else 1,
+            -_mtime(p), p))
+        out["mix"] = mixes[0]
+    return out
+
+
 def episode_file_for(root, title=None):
     ep_title = title or os.path.basename(os.path.abspath(root).rstrip("\\/"))
     safe = re.sub(r'[\\/:*?"<>|]+', "_", ep_title).strip() or "Episode"

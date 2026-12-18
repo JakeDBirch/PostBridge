@@ -2209,7 +2209,11 @@ class EpisodeWorkflowMixin:
         """An AAF setup built from the sources: each Pro Tools source (a clip
         base name, which is the recording's file stem) gets the cameras of
         the episode source that owns that recording, and that recording as
-        its reference audio; the episode's mix is the stereo mix."""
+        its reference audio; the episode's mix is the stereo mix.
+
+        The episode's video and audio folders come too, as they are on the
+        disk now: every camera and recording in them is in the pools to
+        choose from, whether or not a source has claimed it."""
         from parsers import parse_aaf_session, get_clip_base_name
         ep = self._ep
         bases = []
@@ -2259,8 +2263,29 @@ class EpisodeWorkflowMixin:
                                  "needs_sync", "drift")})
             if src.get("track_map"):
                 track_map[b] = list(src["track_map"])
+        there = EP.folder_media(ep)
+        claimed = {os.path.normcase(EP.absp(ep, v))
+                   for src in ep["sources"].values() for v in src.get("video", [])}
+        loose = [v for v in there["video"] if os.path.normcase(v) not in claimed]
+        # One microphone in the whole episode, and it has no camera: the
+        # cameras nobody has claimed can only be filming it.
+        mics = [b for b in sync]
+        if (len(ep["sources"]) == 1 and len(mics) == 1 and loose
+                and mics[0] not in assignments):
+            b = mics[0]
+            assignments[b] = os.path.basename(loose[0])
+            if len(loose) > 1:
+                slot_counts[b] = len(loose)
+                extra[b] = [os.path.basename(v) for v in loose[1:]]
+        _have = {os.path.normcase(p) for p in video_paths}
+        video_paths += [v for v in there["video"] if os.path.normcase(v) not in _have]
+        _have = {os.path.normcase(p) for p in audio_paths}
+        audio_paths += [a for a in there["audio"] if os.path.normcase(a) not in _have]
         mix = EP.absp(ep, ep.get("links", {}).get("mix"))
-        if mix and os.path.isfile(mix) and mix not in audio_paths:
+        if not (mix and os.path.isfile(mix)):
+            mix = there["mix"]            # bounced since the episode was read
+        if mix and os.path.isfile(mix) and os.path.normcase(mix) not in {
+                os.path.normcase(p) for p in audio_paths}:
             audio_paths.append(mix)
         setup = {"version": 2, "aaf": os.path.abspath(aaf_path),
                  "video_paths": video_paths, "audio_paths": audio_paths,

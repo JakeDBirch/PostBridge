@@ -103,6 +103,13 @@ class SessionConverterMixin:
         """Go by what the file is."""
         way = direction_of(path)
         if way == "xml":
+            ep = getattr(self, "_ep", None)
+            if ep:
+                import episode as EP
+                if EP.inside(ep, path):
+                    # The open project's session: with its pool assigned.
+                    self._ep_launch_aaf(os.path.normpath(path))
+                    return
             self.workflow = "pt_xml"
             self._aaf_load(path)
         elif way == "aaf":

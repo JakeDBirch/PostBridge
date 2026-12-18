@@ -149,3 +149,19 @@ def test_the_apm_report_goes_back_to_the_episode(app, monkeypatch):
              if isinstance(w, tk.Label) and w.cget("text") == "← Back")
     b._pb_cmd()
     assert back == [1]
+
+
+def test_the_projects_own_session_dropped_on_the_screen_opens_as_the_projects(
+        app, tmp_path, monkeypatch):
+    """A session dropped on the Session Converter screen used to open bare,
+    with none of the open project's cameras or recordings."""
+    ours, bare = [], []
+    monkeypatch.setattr(app, "_ep_launch_aaf", lambda p=None: ours.append(p))
+    monkeypatch.setattr(app, "_aaf_load", lambda p: bare.append(p))
+    app._sc_take(str(tmp_path / "ep.ptx"))
+    assert ours == [str(tmp_path / "ep.ptx")] and not bare
+    # One from somewhere else is nothing to do with the project.
+    away = tmp_path.parent / "elsewhere.ptx"
+    away.write_bytes(b"x")
+    app._sc_take(str(away))
+    assert bare == [str(away)] and len(ours) == 1
