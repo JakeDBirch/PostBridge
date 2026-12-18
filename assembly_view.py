@@ -166,6 +166,8 @@ LAYOUT_V    = 3       # the controls became a palette: no panel dividers kept
 # The palette's sections open to start with (the rest folded to their titles);
 # after that, each stays as it was left (prefs "assembly_palette").
 _PALETTE_OPEN = ("EDIT",)
+PALETTE_MOST = 0.3    # the strip's share of the window at most; past it, it scrolls
+PALETTE_NAME_CH = 18  # the column for a section's name at the left of its row
 EXCISED_MAX_S = 30.0
 CUT_EDGE_PX = 14
 EDGE_PX     = 12      # this far inside a region, a press takes its edge ...
@@ -1136,7 +1138,7 @@ class AssemblyWindow(object):
     # ── Construction ─────────────────────────────────────────────────────
     def _build_ui(self):
         """The menu bar over the transport, the script over the track, and
-        the palette of controls beside the script when it's asked for.
+        the palette of controls in a strip between them when it's asked for.
         Every divider drags, and the layout is kept in the app's prefs for
         next time."""
         # The transport: always there, a strip across the top.
@@ -1145,12 +1147,9 @@ class AssemblyWindow(object):
         self._outer = tk.PanedWindow(self.win, orient="vertical", bg=BORDER,
                                      sashwidth=6, bd=0, sashrelief="flat")
         self._outer.pack(fill="both", expand=True)
-        self._top = tk.PanedWindow(self._outer, orient="horizontal",
-                                   bg=BORDER, sashwidth=6, bd=0,
-                                   sashrelief="flat")
 
         # Script pane
-        script = tk.Frame(self._top, bg=BG)
+        script = tk.Frame(self._outer, bg=BG)
         self._script_frame = script
         self._find_bar = None            # the search field, while it is open
         self._find_hits = []             # [(start, end)] in the text
@@ -1255,33 +1254,40 @@ class AssemblyWindow(object):
         for seq in ("<B1-Leave>", "<B1-Enter>",
                     keys.seq("<Control-Button-1>")):
             self.text.bind(seq, lambda e: "break")
-        self._top.add(script, minsize=200, stretch="always")
+        self._script_pane = script
 
-        # The palette: every control as a button with its key, in sections
-        # that fold to their titles, scrolling when they run long.  Beside
-        # the script only when it's shown (View > Palette).
-        self._side = tk.Frame(self._top, bg=BORDER)
+        # The palette: every control as a button with its key, in a strip
+        # across the window between the script and the track, only when
+        # it's shown (View > Palette).  Its sections' titles are a row
+        # along its top; each one opened is a row of buttons under them.
+        # The strip is as tall as what is open (_fit_palette), and scrolls
+        # past PALETTE_MOST of the window.
+        self._side = tk.Frame(self._outer, bg=BORDER)
         self._fixed = self._bar
         pal = tk.Frame(self._side, bg=BORDER)
         pal.pack(side="top", fill="both", expand=True)
-        self._pal_cv = tk.Canvas(pal, bg=BORDER, highlightthickness=0, bd=0)
+        self._pal_cv = tk.Canvas(pal, bg=SURF, highlightthickness=0, bd=0,
+                                 height=1)
         self._pal_sb = tk.Scrollbar(pal, orient="vertical",
                                     command=self._pal_cv.yview)
         self._pal_cv.configure(yscrollcommand=self._pal_sb.set)
-        self._pal_sb.pack(side="right", fill="y")
         self._pal_cv.pack(side="left", fill="both", expand=True)
-        self._palette = tk.Frame(self._pal_cv, bg=BORDER)
+        self._palette = tk.Frame(self._pal_cv, bg=SURF)
+        self._pal_tabs = tk.Frame(self._palette, bg=SURF)
+        self._pal_tabs.pack(side="top", fill="x", padx=4, pady=(3, 2))
         self._pal_win = self._pal_cv.create_window(0, 0, window=self._palette,
                                                    anchor="nw")
         self._pal_cv.bind("<Configure>", lambda e: self._pal_cv.itemconfigure(
             self._pal_win, width=e.width))
-        self._palette.bind("<Configure>", lambda e: self._pal_cv.configure(
-            scrollregion=(0, 0, e.width, e.height)))
+        self._pal_fit_h = None           # the height the strip was last fitted to
+
+        def _pal_sized(e):
+            self._pal_cv.configure(scrollregion=(0, 0, e.width, e.height))
+            self._fit_palette()
+        self._palette.bind("<Configure>", _pal_sized)
         self._sections = {}              # title -> (frame, header, flow)
         self._build_panels()
         self._bind_palette_wheel(self._pal_cv)
-        if self._palette_kept():
-            self._top.add(self._side, minsize=180, stretch="never")
         self._build_menus()
 
         # Track pane: the cut view's track, or the source view, over the
@@ -1306,8 +1312,11 @@ class AssemblyWindow(object):
                                fg=SUB, anchor="w", padx=10)
         self.status.pack(side="left", fill="x", expand=True)
 
-        self._outer.add(self._top, minsize=160, stretch="always")
+        self._outer.add(script, minsize=160, stretch="always")
+        if self._palette_kept():
+            self._outer.add(self._side, minsize=24, stretch="never")
         self._outer.add(bottom, minsize=240, stretch="always")
+        self._track_pane = bottom
         self.win.update_idletasks()
         self._restore_layout()
 
@@ -1356,7 +1365,7 @@ class AssemblyWindow(object):
         for seq in ("<Alt-s>", "<Alt-S>"):
             self.win.bind(keys.seq(seq), lambda e: (self.toggle_script_only(),
                                           "break")[1])
-        # The palette, beside the script or away.
+        # The palette, between the script and the track, or away.
         for seq in ("<Alt-p>", "<Alt-P>"):
             self.win.bind(keys.seq(seq), lambda e: (self.toggle_palette(),
                                           "break")[1])
@@ -1566,18 +1575,22 @@ class AssemblyWindow(object):
 
     def _panel(self, title, fixed=False):
         """One section of controls: a title and its buttons, wrapping to the
-        width.  In the palette its title folds it away and opens it again
-        (kept in prefs); `fixed`, the transport, is always open."""
+        width.  In the palette its title, in the row along the top, folds it
+        away and opens it again (kept in prefs); open, it is a row across
+        the strip, its name at the left.  `fixed`, the transport, is always
+        open."""
         if fixed:                        # the transport strip: no title
             flow = _Flow(self._bar, pad=16, bg=SURF)
             flow.pack(fill="x", padx=8, pady=4)
             return flow
         f = tk.Frame(self._palette, bg=SURF)
-        f.pack(side="top", fill="x", pady=(0, 1))
-        head = tk.Label(f, text=title, font=(FB[0], 9, "bold"), bg=SURF,
-                        fg=SUB, anchor="w")
-        head.pack(fill="x", padx=8, pady=(6, 2))
-        flow = _Flow(f, pad=16, bg=SURF)
+        head = tk.Label(self._pal_tabs, text=title, font=(FB[0], 9, "bold"),
+                        bg=SURF, fg=SUB, anchor="w", padx=8)
+        head.pack(side="left")
+        name = tk.Label(f, text=title, font=(FB[0], 8, "bold"), bg=SURF,
+                        fg=SUB, anchor="nw", width=PALETTE_NAME_CH)
+        name.pack(side="left", anchor="n", padx=(12, 0), pady=(4, 0))
+        flow = _Flow(f, pad=name.winfo_reqwidth() + 28, bg=SURF)
         self._sections[title] = (f, head, flow)
         head.config(cursor="hand2")
         head.bind("<Button-1>", lambda _e, t=title: self.toggle_section(t))
@@ -1593,11 +1606,42 @@ class AssemblyWindow(object):
     def _show_section(self, title, on):
         f, head, flow = self._sections[title]
         head.config(text=("\u25BE  " if on else "\u25B8  ") + title,
-                    pady=0)
+                    pady=0, fg=TEXT if on else SUB)
         if on and not flow.winfo_manager():
-            flow.pack(fill="x", padx=8, pady=(0, 6))
+            flow.pack(side="left", fill="x", expand=True, padx=8, pady=(2, 4))
         elif not on and flow.winfo_manager():
             flow.pack_forget()
+        # The open ones under the titles, in the titles' order.
+        for sec, _head, fl in self._sections.values():
+            sec.pack_forget()
+        for sec, _head, fl in self._sections.values():
+            if fl.winfo_manager():
+                sec.pack(side="top", fill="x")
+
+    def _fit_palette(self):
+        """The strip as tall as what is open in it, and no taller than
+        PALETTE_MOST of the window (past that it scrolls); the room comes
+        from the script, the track staying where it is.  Only when what is
+        open changes height: dragged taller or shorter, it stays."""
+        if self._closed or not self.palette_shown():
+            return
+        want = self._palette.winfo_reqheight()
+        if want == self._pal_fit_h or want < 2:
+            return
+        try:
+            h = self._outer.winfo_height()
+            if h < 300:
+                return                   # not laid out yet: the next one
+            tall = min(want, int(h * PALETTE_MOST))
+            if want > tall and not self._pal_sb.winfo_manager():
+                self._pal_sb.pack(side="right", fill="y", before=self._pal_cv)
+            elif want <= tall and self._pal_sb.winfo_manager():
+                self._pal_sb.pack_forget()
+            track = self._outer.sash_coord(1)[1]
+            self._outer.sash_place(0, 0, max(160, track - tall - 6))
+            self._pal_fit_h = want
+        except tk.TclError:
+            pass
 
     def toggle_section(self, title):
         """Open a section of the palette, or fold it to its title."""
@@ -1623,7 +1667,7 @@ class AssemblyWindow(object):
 
     def _on_palette_wheel(self, e):
         top, bottom = self._pal_cv.yview()
-        if top <= 0.0 and bottom >= 1.0:
+        if (top <= 0.0 and bottom >= 1.0) or not self._pal_sb.winfo_manager():
             return "break"
         self._pal_cv.yview_scroll(-1 if e.delta > 0 else 1, "units")
         return "break"
@@ -1782,11 +1826,10 @@ class AssemblyWindow(object):
         self.cov_key = None
         # On the panel's title row: it still shows in a panel squeezed thin,
         # and the panel doesn't change height when a pass starts.
-        title = p.master.winfo_children()[0]
-        x = tkfont.Font(font=title.cget("font")).measure(title.cget("text")) + 20
+        title = p.master.winfo_children()[0]         # its name, at the left
         self.refine_bar = _FlatProgressBar(p.master, height=6, bg=SURF)
-        self.refine_bar.place(in_=title, x=x, rely=0.5, anchor="w",
-                              relwidth=1.0, width=-(x + 8), height=6)
+        self.refine_bar.place(in_=title, x=0, rely=1.0, y=4, anchor="nw",
+                              relwidth=1.0, height=6)
         self.tx_status = tk.Label(p, font=(FB[0], 10), bg=SURF, fg=SUB,
                                   justify="left", anchor="w")
         p.add(self.tx_status, fill=True)
@@ -1843,27 +1886,40 @@ class AssemblyWindow(object):
 
     def palette_shown(self):
         try:
-            return str(self._side) in [str(w) for w in self._top.panes()]
+            return str(self._side) in [str(w) for w in self._outer.panes()]
         except tk.TclError:
             return False
 
     def toggle_palette(self, on=None):
-        """Alt+P: the palette of controls beside the script, or away --
-        every command is in the menus either way.  Kept in prefs."""
+        """Alt+P: the palette of controls in a strip between the script
+        and the track, or away -- every command is in the menus either way.
+        The track keeps its height; the script gives the strip its room.
+        Kept in prefs."""
         shown = self.palette_shown()
         on = (not shown) if on is None else bool(on)
+        try:
+            track = self._outer.sash_coord(1 if shown else 0)[1]
+        except tk.TclError:
+            track = None
         if on and not shown:
-            self._top.add(self._side, minsize=180, stretch="never")
+            self._outer.add(self._side, minsize=24, stretch="never",
+                            before=self._track_pane)
             self.win.update_idletasks()
-            lay = (self._layout_prefs() or {}).get("assembly_layout") or {}
+            self._pal_fit_h = None
             try:
-                w = max(1, self._top.winfo_width())
-                self._top.sash_place(0, int(w * lay.get("script", 0.6)), 0)
-            except (tk.TclError, TypeError, ValueError, AttributeError):
+                if track is not None:
+                    self._outer.sash_place(1, 0, track)
+            except tk.TclError:
                 pass
+            self._fit_palette()
         elif not on and shown:
-            self._save_layout()          # its width, for next time
-            self._top.forget(self._side)
+            self._outer.forget(self._side)
+            self.win.update_idletasks()
+            try:
+                if track is not None:
+                    self._outer.sash_place(0, 0, track)
+            except tk.TclError:
+                pass
         prefs = self._layout_prefs()
         if prefs is not None and on != shown:
             prefs["assembly_palette_shown"] = on
@@ -2091,10 +2147,12 @@ class AssemblyWindow(object):
         lay = (self._layout_prefs() or {}).get("assembly_layout") or {}
         try:
             h = max(1, self._outer.winfo_height())
-            w = max(1, self._top.winfo_width())
-            self._outer.sash_place(0, 0, int(h * lay.get("track", 0.42)))
-            if self.palette_shown():
-                self._top.sash_place(0, int(w * lay.get("script", 0.6)), 0)
+            shown = self.palette_shown()
+            self._outer.sash_place(1 if shown else 0, 0,
+                                   int(h * lay.get("track", 0.42)))
+            if shown:
+                self._pal_fit_h = None
+                self._fit_palette()
         except (tk.TclError, TypeError, ValueError, AttributeError):
             pass
 
@@ -2104,15 +2162,10 @@ class AssemblyWindow(object):
             return
         try:
             h = max(1, self._outer.winfo_height())
-            w = max(1, self._top.winfo_width())
-            old = prefs.get("assembly_layout")
-            old = old if isinstance(old, dict) else {}
             prefs["assembly_layout"] = {
                 "v":      LAYOUT_V,
-                "track":  self._outer.sash_coord(0)[1] / float(h),
-                "script": (self._top.sash_coord(0)[0] / float(w)
-                           if self.palette_shown()
-                           else old.get("script", 0.6))}
+                "track":  self._outer.sash_coord(
+                    1 if self.palette_shown() else 0)[1] / float(h)}
         except tk.TclError:
             return
         save = getattr(self.app, "_save_prefs", None)

@@ -4,6 +4,12 @@
 
 ## December 18, 2026
 
+### Assembly: the palette is a strip between the script and the track
+- **The palette runs across the whole window, between the script and the waveform**, where it was a column beside the script. The script has its full width back whether the palette is shown or not. View > Palette (Alt+P) still shows and hides it.
+- **The sections' titles are one row along its top.** Click a title to open its section as a row of buttons under them, its name at the left; click it again to fold it. Several can be open at once, and each stays as you left it.
+- **The strip is as tall as what is open**, a single row with everything folded. The room comes from the script, so the track keeps its height. Past about a third of the window it scrolls. Its dividers still drag.
+- The transcription progress bar is under TRANSCRIPT's name at the left of its row.
+
 ### Assembly: the script can hold its row
 - **Script holds its row** (Shift+Alt+F, the View menu, and the palette) keeps the words being said on one row of the script pane, about a third of the way down. Each time they go on to the next line the page glides up one line, so the lit word moves left to right along the same row and never down the page.
 - It turns Script follows words on with it. Off, the script moves as before: only when the words leave the middle of the pane.

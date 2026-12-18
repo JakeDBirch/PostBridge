@@ -369,22 +369,41 @@ def test_step4_and_save_from_the_assembly(view):
     assert app.saved == [[win.save_key.lbl]]
 
 
-def test_panels_wrap_and_the_layout_is_kept(view):
+def test_the_palette_is_a_strip_between_the_script_and_the_track(view):
     app, win = view
+    app.update()
+    track_h = win._track_pane.winfo_height()
     win.toggle_palette(True)
+    _settle(app, 0.3)
+    side, outer = win._side, win._outer
+    assert side.winfo_width() == outer.winfo_width()            # the whole width
+    assert win._script_pane.winfo_y() < side.winfo_y() < win._track_pane.winfo_y()
+    assert abs(win._track_pane.winfo_height() - track_h) <= 2   # the script gave
+    # As tall as what is open: the titles and EDIT's rows, no scroll bar.
+    short = side.winfo_height()
+    assert short == pytest.approx(win._palette.winfo_reqheight(), abs=2)
+    assert short < 0.3 * outer.winfo_height() + 2
+    assert not win._pal_sb.winfo_manager()
+    heads = [h for _f, h, _fl in win._sections.values()]
+    assert len({h.winfo_y() for h in heads}) == 1               # titles: one row
     win.toggle_section("MOUSE  ·  SPEAKERS")
-    flow = win.legend
-    win._top.sash_place(0, win._top.winfo_width() - 600, 0)
+    _settle(app, 0.3)
+    assert side.winfo_height() > short                          # it grew to fit
+    assert side.winfo_height() <= 0.3 * outer.winfo_height() + 2
+    assert abs(win._track_pane.winfo_height() - track_h) <= 2
+    edit, mouse = win._sections["EDIT"][0], win._sections["MOUSE  ·  SPEAKERS"][0]
+    assert edit.winfo_y() < mouse.winfo_y()                     # in the titles' order
+    win.toggle_section("EDIT")
+    win.toggle_section("MOUSE  ·  SPEAKERS")
+    _settle(app, 0.3)
+    assert side.winfo_height() < short                          # only the titles
+    frac = outer.sash_coord(1)[1] / float(outer.winfo_height())
+    win.toggle_palette(False)
     app.update()
-    tall_wide = flow.winfo_reqheight()
-    win._top.sash_place(0, win._top.winfo_width() - 200, 0)
-    app.update()
-    assert flow.winfo_reqheight() > tall_wide       # narrower: it wraps
-    frac = win._top.sash_coord(0)[0] / float(win._top.winfo_width())
+    assert abs(win._track_pane.winfo_height() - track_h) <= 2
     win.close()
-    lay = app._prefs["assembly_layout"]
-    assert lay["script"] == pytest.approx(frac, abs=0.01)
-    assert app._prefs["assembly_palette"]["MOUSE  ·  SPEAKERS"] is True
+    assert app._prefs["assembly_layout"]["track"] == pytest.approx(frac, abs=0.01)
+    assert app._prefs["assembly_palette"]["MOUSE  ·  SPEAKERS"] is False
 
 
 def test_the_palette_is_away_until_asked_for_and_kept(view):
