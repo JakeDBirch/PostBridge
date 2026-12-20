@@ -2,6 +2,12 @@
 
 ---
 
+## December 20, 2026
+
+### Music Report: a track from a library with a long name is no longer missed
+- **Fixed:** a track whose library code runs past six letters (`SPARKLE_SPARKLE_0036_01901_Calculating__b__APM`) was listed under the rows as "without an APM track number" and left out of the report. It is a row now, in PostBridge and MusicReporter.
+- **Stems split out by hand fold into their track.** `…_Abandoned_Village_JBSTEMS_Bass`, `…_JBSTEMS_Synths` and the rest become the one row `ELSVN_ELSVN_0030_00101_Abandoned_Village_APM`. The `_APM` ending is added to match the library's own file name; check it against the library if a stem set is named some other way.
+
 ## December 19, 2026
 
 ### Premiere → AAF: a sequence cut from the "mix" alone is sent
