@@ -4,6 +4,11 @@
 
 ## December 20, 2026
 
+### Music Report: what you type in the header stays
+- **A title, length or date you have typed over stays when you open another session or project**, so the same production's next file keeps the name you gave it. A field you haven't touched still takes the new file's. It also stays if you leave the screen and come back, until the app is closed.
+- When something is kept, a line under the fields says which, and what the file just read would have put there. **USE THIS FILE'S** puts those back.
+- In PostBridge and MusicReporter. Production Type was already remembered.
+
 ### Music Report: a track from a library with a long name is no longer missed
 - **Fixed:** a track whose library code runs past six letters (`SPARKLE_SPARKLE_0036_01901_Calculating__b__APM`) was listed under the rows as "without an APM track number" and left out of the report. It is a row now, in PostBridge and MusicReporter.
 - **Stems split out by hand fold into their track.** `…_Abandoned_Village_JBSTEMS_Bass`, `…_JBSTEMS_Synths` and the rest become the one row `ELSVN_ELSVN_0030_00101_Abandoned_Village_APM`. The `_APM` ending is added to match the library's own file name; check it against the library if a stem set is named some other way.

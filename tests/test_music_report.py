@@ -439,6 +439,67 @@ def test_the_screen_reads_a_project_and_offers_its_sequences(tmp_path,
         app._mr_read(_session(tmp_path))
         app.update()
         assert not app._mr_seq_row.winfo_children()
+    finally:
+        app.destroy()
+
+
+def test_what_is_typed_in_the_header_stays_for_the_next_file(tmp_path,
+                                                             monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    import threading
+    import music_reporter
+    monkeypatch.setattr(music_reporter.MusicReporter, "_prefs_path",
+                        lambda self: str(tmp_path / "prefs.json"))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: self.run())
+    monkeypatch.setattr(music_reporter.MusicReporter, "_ui",
+                        lambda self, cb: cb())
+    one = _session(tmp_path, "261215_GF_14_JesseJames.ptx")
+    (tmp_path / "next").mkdir()
+    two = _session(tmp_path / "next", "261222_GF_15_BillyTheKid.ptx")
+    try:
+        app = music_reporter.MusicReporter(one)
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        app.withdraw()
+        app.update()
         assert app._mr_title.get() == "GF 14 JesseJames"
+        assert not app._mr_kept_row.winfo_manager()
+        # Nothing typed: the next file fills every field.
+        app._mr_read(two)
+        app.update()
+        assert (app._mr_title.get(), app._mr_date.get()) == (
+            "GF 15 BillyTheKid", "12/22/2026")
+        # The title typed over: it stays, the untouched date follows the
+        # file, and the screen says what was kept and what the file gives.
+        app._mr_title.set("Gunfighters")
+        app._mr_read(one)
+        app.update()
+        assert (app._mr_title.get(), app._mr_date.get()) == (
+            "Gunfighters", "12/15/2026")
+        note = app._mr_kept_lbl.cget("text")
+        assert app._mr_kept_row.winfo_manager()
+        assert "the title" in note and "GF 14 JesseJames" in note
+        assert app._mr_rows()[0][0] == "Gunfighters"
+        # Leaving the screen and coming back keeps it too.
+        app._music_report(two)
+        app.update()
+        assert app._mr_title.get() == "Gunfighters"
+        assert app._mr_date.get() == "12/22/2026"
+        # The length typed as well, then USE THIS FILE'S puts all back.
+        app._mr_length.set("0:44:00")
+        app._mr_read(one)
+        app.update()
+        assert app._mr_length.get() == "0:44:00"
+        assert "title, length" in app._mr_kept_lbl.cget("text")
+        app._mr_unkeep()
+        assert (app._mr_title.get(), app._mr_length.get()) == (
+            "GF 14 JesseJames", "0:10:00")
+        assert not app._mr_kept_row.winfo_manager() and not app._mr_kept
+        # A field cleared is not a field typed.
+        app._mr_title.set("")
+        app._mr_read(two)
+        app.update()
+        assert app._mr_title.get() == "GF 15 BillyTheKid"
     finally:
         app.destroy()

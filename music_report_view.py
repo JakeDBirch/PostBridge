@@ -89,6 +89,25 @@ class MusicReportMixin:
         self._mr_length_lbl = tk.Label(card, text="", font=FB, bg=SURF,
                                        fg=SUB, anchor="w")
         self._mr_length_lbl.pack(fill="x", padx=18, pady=(0, 12))
+        # What was typed into the title, length or date stays when another
+        # session or project is opened: the same production, another file.
+        # _mr_fill is what the file last read put in each field, so a
+        # field that differs from it was typed; _mr_kept holds those, and
+        # outlives the screen so they are still there on coming back.
+        self._mr_fill = {}
+        self._mr_kept = dict(getattr(self, "_mr_kept", None) or {})
+        self._mr_kept_row = tk.Frame(card, bg=SURF)
+        self._mr_kept_lbl = tk.Label(self._mr_kept_row, text="", font=FB,
+                                     bg=SURF, fg=WARN, anchor="w",
+                                     justify="left")
+        self._mr_kept_lbl.pack(side="left")
+        self._btn(self._mr_kept_row, "USE THIS FILE'S", self._mr_unkeep,
+                  small=True).pack(side="left", padx=(12, 0))
+        for name, var in self._mr_typed_vars().items():
+            if name in self._mr_kept:
+                var.set(self._mr_kept[name])
+            var.trace_add("write",
+                          lambda *_a, n=name, v=var: self._mr_typed(n, v))
 
         # ── The buttons ─ packed before the list so they keep their room
         foot = tk.Frame(self.body, bg=BG)
@@ -198,13 +217,49 @@ class MusicReportMixin:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    # ── What was typed stays ───────────────────────────────────────────
+    def _mr_typed_vars(self):
+        return {"title": self._mr_title, "length": self._mr_length,
+                "date": self._mr_date}
+
+    def _mr_typed(self, name, var):
+        """A field changed: it is kept if it no longer says what the file
+        read put there."""
+        now = var.get().strip()
+        if now and now != self._mr_fill.get(name, ""):
+            self._mr_kept[name] = now
+        else:
+            self._mr_kept.pop(name, None)
+        self._mr_show_kept()
+
+    def _mr_show_kept(self):
+        row = getattr(self, "_mr_kept_row", None)
+        if row is None or not row.winfo_exists():
+            return
+        # Only once a file has been read is there anything to set it
+        # against.
+        kept = [n for n in ("title", "length", "date")
+                if n in self._mr_kept and n in self._mr_fill]
+        if not kept:
+            row.pack_forget()
+            return
+        self._mr_kept_lbl.config(
+            text="Kept as you typed {}: the {}. This file gives {}.".format(
+                "it" if len(kept) == 1 else "them", ", ".join(kept),
+                ", ".join(self._mr_fill[n] for n in kept)))
+        row.pack(fill="x", padx=18, pady=(0, 12))
+
+    def _mr_unkeep(self):
+        """Put back what the file read gives for every field."""
+        self._mr_kept.clear()
+        for name, var in self._mr_typed_vars().items():
+            if name in self._mr_fill:
+                var.set(self._mr_fill[name])
+        self._mr_show_kept()
+
     def _mr_loaded(self, path, rep):
         if not self._mr_list.winfo_exists():
             return
-        # The same file read again, or another of its sequences: what
-        # was typed for the title and date stays.
-        again = (path == self._mr_ptx and self._mr_report is not None
-                 and bool(self._mr_title.get().strip()))
         self._mr_ptx, self._mr_report = path, rep
         self._prefs["music_report_dir"] = os.path.dirname(path)
         self._save_prefs()
@@ -217,10 +272,17 @@ class MusicReportMixin:
         self._mr_session_lbl.config(
             text="{}  (saved {})".format(os.path.basename(path), saved))
         self._mr_show_sequences(rep)
-        if not again:
-            self._mr_title.set(rep.title)
-            self._mr_date.set(rep.date)
-        self._mr_length.set(music_report.fmt_length(rep.length))
+        # A field as the last file left it takes this file's; a field
+        # that was typed over stays.
+        self._mr_fill = {"title": rep.title,
+                         "length": music_report.fmt_length(rep.length),
+                         "date": rep.date}
+        for name, var in self._mr_typed_vars().items():
+            if self._mr_kept.get(name) == self._mr_fill[name]:
+                del self._mr_kept[name]
+            if name not in self._mr_kept:
+                var.set(self._mr_fill[name])
+        self._mr_show_kept()
         where = "sequence" if rep.kind == "Premiere" else "session"
         if rep.kind == "Premiere":
             note = ("The length is the sequence's, from its first clip to "
