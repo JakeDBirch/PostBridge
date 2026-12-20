@@ -886,8 +886,20 @@ def test_the_screen_reads_a_project_and_builds_its_aaf(tmp_path, monkeypatch):
         import premiere_view
         monkeypatch.setattr(premiere_view.filedialog, "asksaveasfilename",
                             lambda **k: out)
+        # The plan's clip gain and fades go to the builder with its clips:
+        # the screen once sent the clips alone.
+        import engines
+        sent = {}
+        real = engines.build_aaf_from_clips
+
+        def _spy(*a, **k):
+            sent.update(k)
+            return real(*a, **k)
+        monkeypatch.setattr(engines, "build_aaf_from_clips", _spy)
+        plan = app._pa_plan
         app._pa_build()
         _until(lambda: app._pa_building is None)
+        assert sent["gains"] is plan.gains and sent["fades"] is plan.fades
         assert os.path.isfile(out), app._pa_status.cget("text")
         assert app._pa_status.cget("text").startswith("Built ")
     finally:

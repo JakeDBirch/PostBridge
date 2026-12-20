@@ -279,7 +279,7 @@ class PremiereAafMixin:
                 engines.build_aaf_from_clips(
                     plan.slots, plan.track_order, plan.name,
                     plan.sample_rate, out, progress_cb=_prog,
-                    cancel_event=cancel)
+                    cancel_event=cancel, gains=plan.gains, fades=plan.fades)
             except Exception as exc:
                 msg = "The AAF wasn't built: {}".format(exc)
                 self._ui(lambda: _done(msg, ERR))
