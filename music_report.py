@@ -258,10 +258,25 @@ def _episode_root(ptx_path):
     return found
 
 
-def find_mix(ptx_path):
-    """The newest mix of the episode a session belongs to: a media file in
-    the session's Bounced Files, or in a mix / final folder of its episode
-    folder.  None if there is none."""
+def _words(name):
+    stem = _SAVE_NO.sub("", os.path.splitext(os.path.basename(name))[0])
+    return {w for w in re.split(r"[^a-z0-9]+", stem.lower()) if len(w) > 1}
+
+
+def find_mix(ptx_path, span=0.0):
+    """The mix of the session: a media file in its Bounced Files, or in a
+    mix / final folder of its episode folder.  None if there is none.
+
+    A Bounced Files folder holds promos, trailers and extracts beside the
+    episode, so the newest file is not enough.  The files named most like
+    the session come first, the newest of those first; and with `span`,
+    the seconds from the session's first clip to its last, only a file
+    that runs about that long is its mix."""
+    return _pick_mix(ptx_path, span)[0]
+
+
+def _pick_mix(ptx_path, span=0.0):
+    """(the mix, its seconds), or (None, 0.0)."""
     here = os.path.dirname(os.path.abspath(ptx_path))
     folders = [os.path.join(here, "Bounced Files")]
     root = _episode_root(ptx_path)
@@ -285,7 +300,8 @@ def find_mix(ptx_path):
                                    and "temp" not in s.lower())
                 except OSError:
                     pass
-    best = None
+    mine = _words(ptx_path)
+    found = []
     for folder in dict.fromkeys(folders):
         try:
             names = os.listdir(folder)
@@ -296,12 +312,21 @@ def find_mix(ptx_path):
                 continue
             p = os.path.join(folder, fn)
             try:
-                mt = os.path.getmtime(p)
+                st = os.stat(p)
             except OSError:
                 continue
-            if best is None or mt > best[0]:
-                best = (mt, p)
-    return best[1] if best else None
+            # A file kept online only would be fetched to be measured.
+            if getattr(st, "st_file_attributes", 0) & 0x401000:
+                continue
+            found.append((len(mine & _words(fn)), st.st_mtime, p))
+    found.sort(reverse=True)
+    if span <= 0:
+        return (found[0][2], 0.0) if found else (None, 0.0)
+    for _score, _mt, p in found[:80]:
+        secs = _media_length(p)
+        if span * 0.5 <= secs <= span * 1.5:
+            return p, secs
+    return None, 0.0
 
 
 def _wav_length(path):
@@ -567,9 +592,10 @@ def read(path, mix=True, sequence=None):
     if whole is not None:
         rep.length = whole
     elif mix:
-        found = find_mix(path)
-        secs = _media_length(found) if found else 0.0
-        if secs > 0:
+        found, secs = _pick_mix(path, rep.length)
+        if found and secs <= 0:
+            secs = _media_length(found)
+        if found and secs > 0:
             rep.length, rep.length_from = secs, os.path.basename(found)
     rep.title = _name_title(path)
     rep.date = _name_date(path) or today()

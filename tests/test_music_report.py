@@ -141,12 +141,12 @@ def test_the_length_is_the_episodes_newest_mix(tmp_path):
 
     def _wav(path, seconds, when):
         with wave.open(str(path), "w") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
-            w.writeframes(b"\x00\x00" * 8000 * seconds)
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(100)
+            w.writeframes(b"\x00\x00" * 100 * seconds)
         os.utime(str(path), (when, when))
 
-    _wav(mixes / "GF14 mix v1.wav", 30, 1000)
-    _wav(mixes / "GF14 mix v2.wav", 42, 2000)
+    _wav(mixes / "GF14 mix v1.wav", 630, 1000)
+    _wav(mixes / "GF14 mix v2.wav", 642, 2000)
     _wav(other / "GF13 mix.wav", 99, 3000)          # another episode's
     ptx = _session(pt, "GF14.ptx")
     _session(pt / "Session File Backups", "GF14.bak.001.ptx")
@@ -155,7 +155,18 @@ def test_the_length_is_the_episodes_newest_mix(tmp_path):
     rep = music_report.read(ptx)
     if rep.length_from:                             # ffprobe is there
         assert rep.length_from == "GF14 mix v2.wav"
-        assert rep.length == pytest.approx(42.0, abs=0.1)
+        assert rep.length == pytest.approx(642.0, abs=0.1)
+    # Bounced beside the episode later: a promo, and another show's cut
+    # of about the right length.  Neither is this session's mix.
+    _wav(mixes / "GF14 Promo 60.wav", 60, 5000)
+    _wav(mixes / "Extract.wav", 600, 6000)
+    assert music_report.read(ptx).length_from == "GF14 mix v2.wav"
+    # Nothing that runs about as long as the session: no mix at all, and
+    # the length is the session's own.
+    for f in ("GF14 mix v1.wav", "GF14 mix v2.wav", "Extract.wav"):
+        os.remove(str(mixes / f))
+    rep = music_report.read(ptx)
+    assert (rep.length_from, rep.length) == ("", pytest.approx(600.0))
     # A session on its own never takes a mix from the folders around it.
     lone = tmp_path / "loose"
     os.makedirs(str(lone / "mixes"))

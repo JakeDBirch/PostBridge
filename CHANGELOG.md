@@ -4,6 +4,11 @@
 
 ## December 20, 2026
 
+### Music Report: the length comes from the session's own mix
+- **Fixed:** the Length of Production was taken from whichever file in Bounced Files was newest, so an episode with a promo bounced after it read 1:00. The mix is now the bounce named most like the session that also runs about as long as the session does (half to one and a half times its first clip to last).
+- With no bounce that fits, the length is the session's first clip to its last, and the line under the fields says so.
+- A bounce kept online only (Dropbox) is passed over rather than downloaded to be measured.
+
 ### Music Report: a date with its year in full is read
 - **Fixed:** a session or project named with the full year (`20260423_BT_10_…`) gave no date of its own, so the Production Date came from a folder above it or, with none, was today's. It now reads as 4/23/2026, and the date no longer leads the title guess.
 - The file's own date is used before a folder's. Where the two differ (a session named for the day it was started, in a folder named for the release), it is the session's that shows: correct it on the screen.
