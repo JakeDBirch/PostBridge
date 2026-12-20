@@ -89,8 +89,10 @@ class MusicReportMixin:
         self._mr_length_lbl = tk.Label(card, text="", font=FB, bg=SURF,
                                        fg=SUB, anchor="w")
         self._mr_length_lbl.pack(fill="x", padx=18, pady=(0, 12))
-        # What was typed into the title, length or date stays when another
-        # session or project is opened: the same production, another file.
+        # What was typed into the title or date stays when another session
+        # or project OF THE SAME PRODUCTION is opened (one in the same
+        # episode folder); a typed length stays for its own file only.  A
+        # file from anywhere else starts the fields afresh.
         # _mr_fill is what the file last read put in each field, so a
         # field that differs from it was typed; _mr_kept holds those, and
         # outlives the screen so they are still there on coming back.
@@ -228,6 +230,9 @@ class MusicReportMixin:
         now = var.get().strip()
         if now and now != self._mr_fill.get(name, ""):
             self._mr_kept[name] = now
+            if self._mr_fill and self._mr_ptx:
+                self._mr_kept_at = (music_report.production(self._mr_ptx),
+                                    self._mr_ptx)
         else:
             self._mr_kept.pop(name, None)
         self._mr_show_kept()
@@ -260,6 +265,13 @@ class MusicReportMixin:
     def _mr_loaded(self, path, rep):
         if not self._mr_list.winfo_exists():
             return
+        # Typed for another production: none of it is this file's.  Typed
+        # for another file of this one: its length is not this file's.
+        where, was = getattr(self, "_mr_kept_at", (None, None))
+        if where != music_report.production(path):
+            self._mr_kept.clear()
+        elif was != path:
+            self._mr_kept.pop("length", None)
         self._mr_ptx, self._mr_report = path, rep
         self._prefs["music_report_dir"] = os.path.dirname(path)
         self._save_prefs()

@@ -4,6 +4,10 @@
 
 ## December 20, 2026
 
+### Music Report: what you type stays for its own production only
+- **Changed:** a title or date you typed was carried to every file opened afterwards, new projects included. It now stays only for another session or project in the same episode folder (or, with no episode folder, the same folder). A file from anywhere else starts with its own title and date.
+- A length you typed stays only for the file it was typed for.
+
 ### Music Report: the length comes from the session's own mix
 - **Fixed:** the Length of Production was taken from whichever file in Bounced Files was newest, so an episode with a promo bounced after it read 1:00. The mix is now the bounce named most like the session that also runs about as long as the session does (half to one and a half times its first clip to last).
 - With no bounce that fits, the length is the session's first clip to its last, and the line under the fields says so.

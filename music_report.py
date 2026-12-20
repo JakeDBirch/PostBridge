@@ -258,6 +258,14 @@ def _episode_root(ptx_path):
     return found
 
 
+def production(path):
+    """The folder that stands for the production a session or project
+    belongs to: its episode folder, else the folder it is in.  Two files
+    with the same one are the same production."""
+    here = os.path.dirname(os.path.abspath(path))
+    return os.path.normcase(_episode_root(path) or here)
+
+
 def _words(name):
     stem = _SAVE_NO.sub("", os.path.splitext(os.path.basename(name))[0])
     return {w for w in re.split(r"[^a-z0-9]+", stem.lower()) if len(w) > 1}
