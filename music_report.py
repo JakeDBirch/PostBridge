@@ -70,11 +70,16 @@ HEADER = ("Production Title", "Production Type", "Length of Production",
 DEFAULT_KIND = "Podcast + Youtube"
 
 # An APM catalogue code: library, album prefix, album number, track number
-# (CEZ_CEZ_4163_01701, KAPT_KFC_0064_00501, 2FM_2FM_0061_03901).  Newer
-# files lead with it; older ones put the title first.
+# (CEZ_CEZ_4163_01701, KAPT_KFC_0064_00501, 2FM_2FM_0061_03901,
+# SPARKLE_SPARKLE_0036_01901).  Newer files lead with it; older ones put
+# the title first.  The four digits then five are what mark it; the
+# library's letters run to any length.
 _CODE = re.compile(
-    r"(?<![A-Za-z0-9])([A-Z0-9]{2,6}_[A-Z0-9]{2,8}_\d{4}_\d{5})(?!\d)")
+    r"(?<![A-Za-z0-9])([A-Z0-9]{2,12}_[A-Z0-9]{2,12}_\d{4}_\d{5})(?!\d)")
 _STEM_PART = re.compile(r"_STEM_\([^)]*\)?", re.IGNORECASE)
+# Stems split out by hand, saved under the track's name without its _APM:
+# ..._Abandoned_Village_JBSTEMS_Bass.
+_OWN_STEM = re.compile(r"_[A-Za-z]{0,8}STEMS?_[A-Za-z0-9 ]+$")
 _EXT = re.compile(r"\.(wav|aif|aiff|mp3|m4a|flac|bwf)$", re.IGNORECASE)
 # Pro Tools' own endings: -01, .L, .dup1, .new.01
 _PT_END = re.compile(r"([-.](\d+|[LR]|dup\d+|new\.\d+)|_[LR])+$",
@@ -137,6 +142,11 @@ def track_id(name):
         n = _PT_END.sub("", n)
         n = _EXT.sub("", n)
         n = _PT_END.sub("", n)
+        own = _OWN_STEM.search(n, m.end())
+        if own:
+            # The library's own file is the name before the stem, with
+            # the _APM every one of its files ends in.
+            n = n[:own.start()] + "_APM"
     return m.group(1), n
 
 

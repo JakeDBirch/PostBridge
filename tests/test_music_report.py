@@ -57,6 +57,15 @@ def test_track_ids():
         "LQC_LQC_0029_04801", "LQC_LQC_0029_04801")
     assert tid("2FM_2FM_0061_03901_Honest_Work_Underscore_APM")[0] == \
         "2FM_2FM_0061_03901"
+    # A library's letters run past six.
+    assert tid("SPARKLE_SPARKLE_0036_01901_Calculating__b__APM-12.L") == (
+        "SPARKLE_SPARKLE_0036_01901",
+        "SPARKLE_SPARKLE_0036_01901_Calculating__b__APM")
+    # Stems split out by hand carry no _APM: they fold into the track.
+    for stem in ("Bass-05.L", "GuitarOstinato.L.wav", "Synths-11.R"):
+        assert tid("ELSVN_ELSVN_0030_00101_Abandoned_Village_JBSTEMS_"
+                   + stem) == ("ELSVN_ELSVN_0030_00101",
+                               "ELSVN_ELSVN_0030_00101_Abandoned_Village_APM")
     for other in ("01MIC1.WAV-158", "gunshot_01-01", "Inflection 1", ""):
         assert tid(other) is None
 
