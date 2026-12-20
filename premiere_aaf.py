@@ -200,13 +200,23 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
             return path if lone[path] is None else (path, lone[path])
         return (path, used[0] if used else 0)
 
+    # The mix is left out because the recordings it was made from are what
+    # Pro Tools wants.  A sequence with nothing else in it, muted and
+    # switched off included, is cut FROM that file (a narration master
+    # named like a mix): it is the material.
+    _kinds = {what(c)[0] for t in seq.audio_tracks for c in t.clips
+              if c.path is not None}
+    mix_is_all = _kinds == {"mix"}
+
     for t, clips in playing:
         for c in clips:
             if c.path is None:
                 n["nested"] += 1
                 continue
             kind, src = what(c)
-            if kind == "mix":
+            if kind == "mix" and mix_is_all:
+                kind = "audio"
+            elif kind == "mix":
                 n["mix"] += 1
                 continue
             path, src_in, channel = c.path, c.src_in, c.channels
@@ -327,6 +337,9 @@ def plan_sequence(seq, ep=None, channels=None, exists=os.path.isfile,
         "says where its recording lines up.",
         "{} camera clips kept as camera sound: nothing in the sequence "
         "says where their recordings line up.")
+    if mix_is_all and plan.clips:
+        plan.notes.append("The file the episode has as its mix is all this "
+                          "sequence plays: it is sent.")
     say(n["mix"], "The episode's mix is left out ({} clip).",
         "The episode's mix is left out ({} clips).")
     say(n["gain"], "{} clip carries its gain.", "{} clips carry their gain.")

@@ -345,6 +345,31 @@ def test_camera_sound_with_no_recording_under_it_becomes_the_recording(tmp_path)
     assert "5 camera clips left out: their recordings play there." in plan.notes
 
 
+def test_a_sequence_cut_from_the_mix_alone_sends_it(tmp_path):
+    """A narration master named like a mix ("... MASTER VO.wav") was taken
+    for the episode's mix, and a sequence cut from nothing else sent
+    nothing."""
+    ep, _mic, mix, _cam1, _cam2 = _episode(tmp_path)
+    p = _Project()
+    p.sequence("VO", audio=[[dict(start=0, end=4, src_in=10, path=mix),
+                             dict(start=5, end=8, src_in=20, path=mix)]])
+    seq = premiere_reader.read_project(p.save(tmp_path / "x.prproj")).main()
+    plan = premiere_aaf.plan_sequence(seq, ep)
+    assert plan.clips == 2 and plan.track_order == ["A1"]
+    assert plan.notes[-1] == ("The file the episode has as its mix is all "
+                              "this sequence plays: it is sent.")
+    assert not any("left out" in n for n in plan.notes)
+
+
+def test_a_narration_named_master_is_not_the_mix():
+    import episode as EP
+    assert EP.classify_path("03_AUDIO/RAW/Polar Bear Hunter MASTER VO.wav") == (None, "")
+    assert EP.classify_path("03_AUDIO/RAW/Narration_master.wav") == (None, "")
+    assert EP.classify_path("03_AUDIO/RAW/Ep_MASTER.wav")[0] == "mix"
+    assert EP.classify_path("03_AUDIO/RAW/Volcano bounce.wav")[0] == "mix"
+    assert EP.classify_path("03_AUDIO/04_MIXED AUDIO/Ep VO.wav")[0] == "mix"
+
+
 def test_a_camera_nothing_lines_up_stays_camera_sound(tmp_path):
     ep, _mic, _mix, cam1, _cam2 = _episode(tmp_path)
     p = _Project()

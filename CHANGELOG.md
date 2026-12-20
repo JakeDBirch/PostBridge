@@ -2,6 +2,12 @@
 
 ---
 
+## December 19, 2026
+
+### Premiere → AAF: a sequence cut from the "mix" alone is sent
+- A narration file named like a mix ("… MASTER VO.wav") was taken for the episode's mix, and a sequence cut from it and nothing else read **0 clips on 0 tracks**. When the mix is the only thing in a sequence, it is what gets sent, and the screen says so.
+- A file whose name says VO, voice-over or narration is no longer taken for the mix because it also says master, mix or bounce. A file in a mix folder still is.
+
 ## December 18, 2026
 
 ### Home is the project

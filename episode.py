@@ -82,6 +82,9 @@ _LIBRARY_NAME_RE = re.compile(
 # A full-programme mix: the file the editor cuts to.
 _MIX_NAME_RE = re.compile(r"for[\s_-]*vid|mix|bounce|master", re.IGNORECASE)
 _MIX_DIR_RE  = re.compile(r"mix", re.IGNORECASE)
+# ...but not a narration: "MASTER VO" is the read, not the programme.
+_VO_NAME_RE  = re.compile(r"(?<![a-z])vo(?![a-z])|voice[\s_-]*over|narrat",
+                          re.IGNORECASE)
 
 
 # ── Episode model ─────────────────────────────────────────────────────────
@@ -952,8 +955,10 @@ def classify_path(relpath):
     for d in dirs:
         if _PT_AUDIO_DIR_RE.match(d):
             return "pt_copy", "Pro Tools 'Audio Files' copy"
-    if is_audio(name) and (_MIX_NAME_RE.search(_stem(name))
-                           or any(_MIX_DIR_RE.search(d) for d in dirs)):
+    if is_audio(name) and (
+            (_MIX_NAME_RE.search(_stem(name))
+             and not _VO_NAME_RE.search(_stem(name)))
+            or any(_MIX_DIR_RE.search(d) for d in dirs)):
         return "mix", "full-programme mix"
     return None, ""
 
