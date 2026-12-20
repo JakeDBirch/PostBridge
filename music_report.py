@@ -85,7 +85,11 @@ _EXT = re.compile(r"\.(wav|aif|aiff|mp3|m4a|flac|bwf)$", re.IGNORECASE)
 _PT_END = re.compile(r"([-.](\d+|[LR]|dup\d+|new\.\d+)|_[LR])+$",
                      re.IGNORECASE)
 _MIX_DIR = re.compile(r"mix|bounce|full[\s_-]*episode|final", re.IGNORECASE)
-_DATE_NAME = re.compile(r"^(\d{2})(\d{2})(\d{2})(?=[_\s-]|$)")
+# The date a name leads with: 261215_ or, with the year in full, 20261215_.
+_DATE_NAME = re.compile(r"^(?:20)?(\d{2})(\d{2})(\d{2})(?=[_\s-]|$)")
+# The number Pro Tools puts on a saved copy: ...-06.  (An ending like _2
+# is left alone: it is as likely to be the episode's part.)
+_SAVE_NO = re.compile(r"-\d{1,2}$")
 _MEDIA_EXT = (".wav", ".mp3", ".m4a", ".aif", ".aiff", ".flac",
               ".mp4", ".mov")
 
@@ -177,7 +181,8 @@ def _union(spans):
 # ── Guesses from the session's name ────────────────────────────────────────
 def _name_date(path):
     """The date a session or one of its folders is named for
-    (261215_GF_14_ -> 12/15/2026), else ""."""
+    (261215_GF_14_ or 20261215_GF_14_ -> 12/15/2026), else "".  The
+    file's own name first, then the folders above it."""
     parts = os.path.normpath(os.path.abspath(path)).split(os.sep)
     for part in reversed(parts):
         m = _DATE_NAME.match(part)
@@ -194,7 +199,7 @@ def _name_date(path):
 
 def _name_title(path):
     stem = os.path.splitext(os.path.basename(path))[0]
-    stem = _DATE_NAME.sub("", stem)
+    stem = _SAVE_NO.sub("", _DATE_NAME.sub("", stem))
     return re.sub(r"[_\s]+", " ", stem).strip()
 
 

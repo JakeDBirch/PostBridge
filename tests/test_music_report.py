@@ -91,6 +91,23 @@ def test_one_row_a_track_in_order_of_first_use(tmp_path):
     assert (rep.title, rep.date) == ("GF 14 JesseJames", "12/15/2026")
 
 
+def test_a_name_s_date_may_have_its_year_in_full(tmp_path):
+    rep = music_report.read(
+        _session(tmp_path, "20260423_BT_10_Timothy Blythe-06.ptx"), mix=False)
+    assert (rep.title, rep.date) == ("BT 10 Timothy Blythe", "4/23/2026")
+    # Six digits that only look like a full year are still year, month, day.
+    assert music_report._name_date("201231_Show.ptx") == "12/31/2020"
+    assert music_report._name_date("20261340_Show.ptx") == ""
+    # The file's own date before its folder's; the folder's when it has none.
+    (tmp_path / "260430_BT_S2_Timothy Blythe").mkdir()
+    inside = tmp_path / "260430_BT_S2_Timothy Blythe"
+    assert music_report._name_date(
+        str(inside / "20260423_BT_10.ptx")) == "4/23/2026"
+    assert music_report._name_date(str(inside / "Blythe.ptx")) == "4/30/2026"
+    assert music_report._name_title("261118_BG_525_Inuit_02-01.ptx") \
+        == "BG 525 Inuit 02"
+
+
 def test_rows_paste_into_the_sheet(tmp_path):
     rep = music_report.read(_session(tmp_path), mix=False)
     rws = music_report.rows(rep, "Gunfighters Ep. 14", length="0:44:25")

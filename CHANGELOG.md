@@ -4,6 +4,11 @@
 
 ## December 20, 2026
 
+### Music Report: a date with its year in full is read
+- **Fixed:** a session or project named with the full year (`20260423_BT_10_…`) gave no date of its own, so the Production Date came from a folder above it or, with none, was today's. It now reads as 4/23/2026, and the date no longer leads the title guess.
+- The file's own date is used before a folder's. Where the two differ (a session named for the day it was started, in a folder named for the release), it is the session's that shows: correct it on the screen.
+- The number Pro Tools puts on a saved copy (`…-06`) is left out of the title guess.
+
 ### Music Report: what you type in the header stays
 - **A title, length or date you have typed over stays when you open another session or project**, so the same production's next file keeps the name you gave it. A field you haven't touched still takes the new file's. It also stays if you leave the screen and come back, until the app is closed.
 - When something is kept, a line under the fields says which, and what the file just read would have put there. **USE THIS FILE'S** puts those back.
